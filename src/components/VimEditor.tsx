@@ -26,6 +26,18 @@ import { kotlin } from '@codemirror/legacy-modes/mode/clike';
 
 import { VimMode, FileFormat, AiProfile } from '../types';
 import { registerVimCommands, VimCommandsContext } from '../lib/vimCommands';
+import {
+  PendingKeyInfo,
+  VimEditorHandle,
+  createMobileVimExtension,
+  executeVimExCommand,
+  feedVimKeySequence,
+  getPendingKeyInfo,
+  insertSnippetAtCursor,
+  pasteVimOrClipboard,
+  withAuthorizedVimExecution,
+  yankCurrentLineAndSync,
+} from '../lib/mobileVimEngine';
 import { Code, Sparkles, ListTree, Eye, Edit3, ZoomIn, ZoomOut, Check, X, FileText, Keyboard, Terminal, Maximize2, Minimize2, Info, ChevronUp, Copy, Table, Image as ImageIcon, HardDrive, Cloud, FilePlus } from 'lucide-react';
 import { renderRichPreviewContent } from '../utils/previewRenderer';
 import { AiAssistantModal } from './AiAssistantModal';
@@ -195,6 +207,7 @@ interface VimEditorProps {
   activeAiProfileId?: string | null;
   setActiveAiProfileId?: (id: string | null) => void;
   onOpenAiProfilesModal?: () => void;
+  editorHandleRef?: React.MutableRefObject<VimEditorHandle | null>;
 }
 
 export function VimEditor({
@@ -231,7 +244,8 @@ export function VimEditor({
   aiProfiles,
   activeAiProfileId,
   setActiveAiProfileId,
-  onOpenAiProfilesModal
+  onOpenAiProfilesModal,
+  editorHandleRef
 }: VimEditorProps) {
   const editorRef = useRef<ReactCodeMirrorRef>(null);
   const [cmView, setCmView] = useState<EditorView | null>(null);
@@ -274,16 +288,13 @@ export function VimEditor({
     const prefix = view.state.doc.length > 0 ? '\n' : '';
     const insertStr = prefix + textToInsert;
     const insertPos = lineObj.to;
-    (window as any).isVimHandling = true;
-    try {
+    withAuthorizedVimExecution(view, () => {
       view.dispatch({
         changes: { from: insertPos, to: insertPos, insert: insertStr },
         selection: { anchor: insertPos + (prefix ? 1 : 0), head: insertPos + (prefix ? 1 : 0) },
         effects: EditorView.scrollIntoView(insertPos + (prefix ? 1 : 0), { y: 'center' })
       });
-    } finally {
-      (window as any).isVimHandling = false;
-    }
+    });
     const updatedDoc = view.state.doc.toString();
     setContentRef.current?.(updatedDoc);
     view.contentDOM.focus();
@@ -300,8 +311,8 @@ export function VimEditor({
       window.removeEventListener('livia-insert-below-cursor', handleInsertBelow as EventListener);
     };
   }, [insertBelowCursor]);
-  const proxyInputRef = useRef<HTMLTextAreaElement>(null);
   const isInsertModeRef = useRef(false);
+  const [pendingKeyInfo, setPendingKeyInfo] = useState<PendingKeyInfo | null>(null);
   const setContentRef = useRef(setContent);
   useEffect(() => {
     setContentRef.current = setContent;
@@ -431,9 +442,8 @@ export function VimEditor({
       return true;
     }
 
-    // Dispatch changes directly into CodeMirror 6
-    (window as any).isVimHandling = true;
-    try {
+    // Dispatch changes directly into CodeMirror 6 (authorized across touch guard)
+    withAuthorizedVimExecution(view, () => {
       if (targetMode === 'selection' && aiModalContext.selFrom !== undefined && aiModalContext.selTo !== undefined && aiModalContext.selTo <= view.state.doc.length) {
         view.dispatch({
           changes: { from: aiModalContext.selFrom, to: aiModalContext.selTo, insert: resultText },
@@ -451,9 +461,7 @@ export function VimEditor({
           selection: { anchor: pos + resultText.length, head: pos + resultText.length }
         });
       }
-    } finally {
-      (window as any).isVimHandling = false;
-    }
+    });
 
     // Exit Vim visual mode if active
     try {
@@ -501,24 +509,22 @@ export function VimEditor({
 
     const currentDoc = view.state.doc.toString();
     if (currentDoc !== content || sessionChanged) {
-      (window as any).isVimHandling = true;
-      try {
+      withAuthorizedVimExecution(view, () => {
         view.dispatch({
           changes: currentDoc !== content ? { from: 0, to: currentDoc.length, insert: content } : undefined,
           selection: sessionChanged ? { anchor: 0, head: 0 } : undefined,
           effects: sessionChanged ? EditorView.scrollIntoView(0, { y: 'start' }) : undefined,
         });
-      } finally {
-        (window as any).isVimHandling = false;
-      }
+      });
 
       if (sessionChanged) {
         try {
           const cm = getCM(view);
           if (cm && Vim && ((cm as any).state?.vim?.insertMode || (cm as any).state?.vim?.visualMode)) {
-            Vim.handleKey(cm, '<Esc>', 'mapping');
+            feedVimKeySequence(view, '<Esc>', { origin: 'user', onPendingChange: setPendingKeyInfo });
           }
         } catch {}
+        setPendingKeyInfo(null);
         setCursorPos({ line: 1, col: 1 });
         onCursorChangeRef.current?.(1, 1);
         requestAnimationFrame(() => {
@@ -532,9 +538,7 @@ export function VimEditor({
     lastEmittedContentRef.current = val;
     if (setContentRef.current) setContentRef.current(val);
   }, []);
-  const lastKeydownRef = useRef<{key: string, time: number}>({key: '', time: 0});
   const isTouchDeviceRef = useRef(false);
-  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const [showModeMenu, setShowModeMenu] = useState(false);
   const [showTableMenu, setShowTableMenu] = useState(false);
   const [showImageMenu, setShowImageMenu] = useState(false);
@@ -546,9 +550,11 @@ export function VimEditor({
     if (!editorRef.current?.view) return;
     const view = editorRef.current.view;
     const pos = view.state.selection.main.head;
-    view.dispatch({
+    withAuthorizedVimExecution(view, () => {
+      view.dispatch({
         changes: { from: pos, to: pos, insert: text },
         selection: { anchor: pos + (offset !== undefined ? offset : text.length) }
+      });
     });
     view.contentDOM.focus();
   };
@@ -557,8 +563,10 @@ export function VimEditor({
     if (!editorRef.current?.view) return;
     const view = editorRef.current.view;
     const end = view.state.doc.length;
-    view.dispatch({
+    withAuthorizedVimExecution(view, () => {
+      view.dispatch({
         changes: { from: end, to: end, insert: text }
+      });
     });
   };
 
@@ -664,29 +672,30 @@ export function VimEditor({
 
   const handleSelectMode = (newMode: VimMode) => {
     setShowModeMenu(false);
-    if (!editorRef.current?.view) return;
-    const cm = getCM(editorRef.current.view);
-    if (!cm || !Vim) return;
+    const view = editorRef.current?.view;
+    if (!view) return;
 
-    // 1. Reset sicuro dello stato
-    Vim.handleKey(cm, '<Esc>', 'mapping');
+    // 1. Safe state reset to Normal mode
+    feedVimKeySequence(view, '<Esc>', { origin: 'user', onPendingChange: setPendingKeyInfo });
 
     if (newMode === 'normal') return;
 
-    // 2. Transizione di stato sincrona
+    // 2. Synchronous mode transition
     let key = '';
     if (newMode === 'insert') key = 'i';
     if (newMode === 'visual') key = 'v';
     if (newMode === 'visual-line') key = 'V';
-    
+
     if (key) {
-      (window as any).isVimHandling = true;
-      Vim.handleKey(cm, key, 'mapping');
-      (window as any).isVimHandling = false;
+      feedVimKeySequence(view, key, { origin: 'user', onPendingChange: setPendingKeyInfo });
     }
-    
+
     if (isTouchDeviceRef.current) {
-      editorRef.current?.view?.contentDOM.focus();
+      if (newMode === 'insert') {
+        view.contentDOM.setAttribute('inputmode', 'text');
+        onSoftKeyboardChange?.(true);
+      }
+      view.contentDOM.focus();
     }
   };
 
@@ -725,161 +734,34 @@ export function VimEditor({
   }, [content, showPreview]);
   const deferredPreviewContent = useDeferredValue(debouncedPreviewContent);
 
+  const mobileVimExtension = useMemo(
+    () =>
+      createMobileVimExtension({
+        isTouchDevice: () => isTouchDeviceRef.current,
+        onPendingChange: setPendingKeyInfo,
+        scrollCursorAboveKeyboard,
+      }),
+    [scrollCursorAboveKeyboard]
+  );
+
   const extensions = useMemo(() => {
     const exts = [
     vim({ status: true }),
-    
-    EditorView.domEventHandlers({
-      focus(event, view) {
-        // Keep focus directly in CodeMirror
-      },
-      touchstart(event, view) {
-        if (!isTouchDeviceRef.current) return false;
-        if (event.touches.length === 1) {
-          touchStartRef.current = {
-            x: event.touches[0].clientX,
-            y: event.touches[0].clientY,
-            time: Date.now()
-          };
-        }
-        return false;
-      },
-      touchend(event, view) {
-        if (!isTouchDeviceRef.current) return false;
-        if (touchStartRef.current && event.changedTouches.length === 1) {
-          const touch = event.changedTouches[0];
-          const dx = Math.abs(touch.clientX - touchStartRef.current.x);
-          const dy = Math.abs(touch.clientY - touchStartRef.current.y);
-          const dt = Date.now() - touchStartRef.current.time;
-          touchStartRef.current = null;
 
-          // Check if there is already an active non-collapsed text selection range or active Vim visual mode
-          const cm = getCM(view);
-          const isVimVisual = Boolean((cm as any)?.state?.vim?.visualMode);
-          const sel = view.state.selection.main;
-          const domSel = window.getSelection ? window.getSelection() : null;
-          const hasActiveRange = isVimVisual || (!sel.empty) || (domSel && !domSel.isCollapsed && domSel.toString().length > 0);
-
-          // Quick tap detection (< 12px drag, < 350ms duration)
-          // Preserves native Android drag handles and selection extension gestures!
-          if (!hasActiveRange && dx < 12 && dy < 12 && dt < 350) {
-            const pos = view.posAtCoords({ x: touch.clientX, y: touch.clientY }, false);
-            if (pos !== null) {
-              view.dispatch({
-                selection: { anchor: pos, head: pos },
-                scrollIntoView: true
-              });
-              if (!view.hasFocus) {
-                view.contentDOM.focus();
-              }
-              setTimeout(() => scrollCursorAboveKeyboard(view), 60);
-              setTimeout(() => scrollCursorAboveKeyboard(view), 200);
-              setTimeout(() => scrollCursorAboveKeyboard(view), 380);
-            }
-          }
-        }
-        return false;
-      },
-      keydown(event, view) {
-        if (!isTouchDeviceRef.current) return false;
-
-        // Ignore pure modifier or IME composition keys so pressing Shift (for V, $, G)
-        // never calls Vim.handleKey('Shift') and never clears numeric prefixes like 55G
-        const ignoredKeys = new Set([
-          'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'AltGraph',
-          'Dead', 'Unidentified', 'Process', 'Compose', 'Fn', 'NumLock', 'ScrollLock'
-        ]);
-        if (!event.key || ignoredKeys.has(event.key)) {
-          return false;
-        }
-
-        if (!isInsertModeRef.current) {
-          const cm = getCM(view);
-          if (cm && Vim) {
-            const vimKey = (Vim as any).vimKeyFromEvent
-              ? (Vim as any).vimKeyFromEvent(event, (cm as any).state?.vim)
-              : event.key;
-            if (!vimKey) return false;
-
-            lastKeydownRef.current = { key: vimKey, time: Date.now() };
-            event.preventDefault();
-            (window as any).isVimHandling = true;
-            try {
-              Vim.handleKey(cm, vimKey, 'mapping');
-            } finally {
-              (window as any).isVimHandling = false;
-            }
-            return true;
-          }
-        } else {
-          lastKeydownRef.current = { key: event.key, time: Date.now() };
-        }
-        return false;
-      },
-      beforeinput(event, view) {
-        if (!isTouchDeviceRef.current) return false;
-
-        if (!isInsertModeRef.current) {
-          const timeSinceKeydown = Date.now() - lastKeydownRef.current.time;
-          const wasRealKey = lastKeydownRef.current.key !== 'Unidentified' && lastKeydownRef.current.key !== 'Process' && lastKeydownRef.current.key !== '';
-          
-          if (timeSinceKeydown < 100 && wasRealKey) {
-            // Key was already handled by keydown above
-            event.preventDefault();
-            return true;
-          }
-
-          // Soft keyboard (Gboard) typing directly without a valid keydown
-          event.preventDefault();
-          const cm = getCM(view);
-          if (cm && Vim) {
-            (window as any).isVimHandling = true;
-            try {
-              if (event.data) {
-                for (const c of event.data) {
-                  Vim.handleKey(cm, c, 'mapping');
-                }
-              } else if (event.inputType === 'deleteContentBackward') {
-                Vim.handleKey(cm, '<Backspace>', 'mapping');
-              } else if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') {
-                Vim.handleKey(cm, '<Enter>', 'mapping');
-              }
-            } finally {
-              (window as any).isVimHandling = false;
-            }
-          }
-          return true;
-        }
-        return false;
-      }
-    }),
+    // Isolated mobile touch/Gboard IME input, tap-to-cursor, and Normal-mode transaction guard
+    mobileVimExtension,
 
     EditorView.contentAttributes.of({
-      inputmode: (isTouchDeviceRef.current && isSoftKeyboardOpen === false) ? 'none' : 'text',
+      inputmode: (isTouchDevice && isSoftKeyboardOpen === false) ? 'none' : 'text',
       autocorrect: 'off',
       autocapitalize: 'none',
       spellcheck: 'false',
       'data-gramm': 'false'
     }),
-    
-    // STRICT MOBILE FIX: Prevent soft keyboard from modifying document in NORMAL/VISUAL mode
-    EditorState.transactionFilter.of((tr) => {
-      if (isTouchDeviceRef.current && !isInsertModeRef.current && tr.docChanged) {
-        // Se la modifica al documento NON proviene esplicitamente da un comando Vim,
-        // ma arriva (ad esempio) dal DOM observer di CodeMirror che cerca di sincronizzare
-        // una modifica fatta dalla tastiera Gboard in modalità composition, bloccala!
-        if (!(window as any).isVimHandling) {
-          return [];
-        }
-      }
-      return tr;
-    }),
-
-
 
     EditorView.scrollMargins.of(() => ({
       top: 28,
-      bottom: isTouchDeviceRef.current ? 72 : 28
+      bottom: isTouchDevice ? 72 : 28
     })),
 
     EditorView.theme({
@@ -937,8 +819,7 @@ export function VimEditor({
         key: 'ArrowLeft',
         run: (view) => {
           if (!isInsertModeRef.current) {
-            const cm = getCM(view);
-            if (cm && Vim) { Vim.handleKey(cm, 'h', 'mapping'); return true; }
+            return feedVimKeySequence(view, 'h', { origin: 'user', onPendingChange: setPendingKeyInfo });
           }
           return false;
         }
@@ -947,8 +828,7 @@ export function VimEditor({
         key: 'ArrowRight',
         run: (view) => {
           if (!isInsertModeRef.current) {
-            const cm = getCM(view);
-            if (cm && Vim) { Vim.handleKey(cm, 'l', 'mapping'); return true; }
+            return feedVimKeySequence(view, 'l', { origin: 'user', onPendingChange: setPendingKeyInfo });
           }
           return false;
         }
@@ -957,8 +837,7 @@ export function VimEditor({
         key: 'ArrowUp',
         run: (view) => {
           if (!isInsertModeRef.current) {
-            const cm = getCM(view);
-            if (cm && Vim) { Vim.handleKey(cm, 'k', 'mapping'); return true; }
+            return feedVimKeySequence(view, 'k', { origin: 'user', onPendingChange: setPendingKeyInfo });
           }
           return false;
         }
@@ -967,8 +846,7 @@ export function VimEditor({
         key: 'ArrowDown',
         run: (view) => {
           if (!isInsertModeRef.current) {
-            const cm = getCM(view);
-            if (cm && Vim) { Vim.handleKey(cm, 'j', 'mapping'); return true; }
+            return feedVimKeySequence(view, 'j', { origin: 'user', onPendingChange: setPendingKeyInfo });
           }
           return false;
         }
@@ -1009,7 +887,7 @@ export function VimEditor({
     exts.push(EditorView.lineWrapping);
   }
   return exts;
-  }, [isSoftKeyboardOpen, syntaxHighlightOn, format, wordWrap]);
+  }, [mobileVimExtension, isTouchDevice, isSoftKeyboardOpen, syntaxHighlightOn, format, wordWrap, scrollCursorAboveKeyboard]);
 
   // Handle Tab key overriding CodeMirror defaults in Insert mode
   // The `vim` extension handles Insert mode keymaps, so we let CodeMirror's basicSetup or custom extension handle it.
@@ -1099,7 +977,7 @@ export function VimEditor({
     if (!(Vim as any)._liviaFindKeyPatched) {
       const origFindKey = Vim.findKey;
       Vim.findKey = function(cm_: any, key: string, origin: string) {
-        if (key === 'g' && cm_?.state?.vim?.inputState) {
+        if (key === 'g' && cm_?.state?.vim?.inputState && !cm_.state.vim.expectLiteralNext) {
           const is = cm_.state.vim.inputState;
           if (is.keyBuffer && is.keyBuffer.length > 0) {
             const lastKey = is.keyBuffer[is.keyBuffer.length - 1];
@@ -1170,7 +1048,9 @@ export function VimEditor({
             if (result !== null) {
               if (callback) {
                  try {
-                    callback(result);
+                    withAuthorizedVimExecution(editorRef.current?.view || view, () => {
+                      callback(result);
+                    });
                  } catch(e: any) {
                     console.error("Dialog callback error", e);
                  }
@@ -1193,9 +1073,12 @@ export function VimEditor({
                 setTimeout(scrollToCurrentMatch, 300);
               }
             } else {
-              if (cm && Vim) {
+              if (editorRef.current?.view || view) {
                 try {
-                  Vim.handleKey(cm, '<Esc>', 'mapping');
+                  feedVimKeySequence(editorRef.current?.view || view, '<Esc>', {
+                    origin: 'user',
+                    onPendingChange: setPendingKeyInfo,
+                  });
                 } catch {}
               }
             }
@@ -1307,11 +1190,17 @@ export function VimEditor({
       }
     }
 
+    const syncPendingState = () => {
+      const currentCm = getCM(view) as any;
+      setPendingKeyInfo(currentCm ? getPendingKeyInfo(currentCm) : null);
+    };
+
     const handleVimMode = (e: any) => {
       let m: VimMode = 'normal';
       if (e.mode === 'insert') {
         m = 'insert';
         isInsertModeRef.current = true;
+        setPendingKeyInfo(null);
         onSoftKeyboardChange?.(true);
       } else {
         isInsertModeRef.current = false;
@@ -1327,9 +1216,11 @@ export function VimEditor({
       if (!flashMessageTimeoutRef.current) {
         setStatusMessage(`-- ${m.toUpperCase()} MODE --`);
       }
+      syncPendingState();
     };
 
     const handleVimKeyPress = (key: string) => {
+      syncPendingState();
       if (key === 'n' || key === 'N') {
         const scrollToCurrentMatch = () => {
           if (editorRef.current?.view) {
@@ -1347,10 +1238,15 @@ export function VimEditor({
       }
     };
 
+    const handleVimCommandDone = () => {
+      syncPendingState();
+    };
+
     const cm = getCM(view);
     if (cm && (cm as any).on) {
       (cm as any).on('vim-mode-change', handleVimMode);
       (cm as any).on('vim-keypress', handleVimKeyPress);
+      (cm as any).on('vim-command-done', handleVimCommandDone);
     }
 
     return () => {
@@ -1361,9 +1257,168 @@ export function VimEditor({
       if (cm && (cm as any).off) {
         (cm as any).off('vim-mode-change', handleVimMode);
         (cm as any).off('vim-keypress', handleVimKeyPress);
+        (cm as any).off('vim-command-done', handleVimCommandDone);
       }
     };
   }, [cmView, onModeChange]);
+
+  // Expose a clean, typed imperative controller to App & AuxiliaryKeyboard (zero hidden DOM buttons!)
+  const latestHandleDepsRef = useRef({
+    lang,
+    isSoftKeyboardOpen,
+    onSoftKeyboardChange,
+    onSyncClipboard,
+    externalClipboardText,
+    handleOpenAiModal,
+    showFlashMessage,
+  });
+  latestHandleDepsRef.current = {
+    lang,
+    isSoftKeyboardOpen,
+    onSoftKeyboardChange,
+    onSyncClipboard,
+    externalClipboardText,
+    handleOpenAiModal,
+    showFlashMessage,
+  };
+
+  useEffect(() => {
+    if (!editorHandleRef) return;
+
+    const scrollCurrentMatch = () => {
+      const v = editorRef.current?.view;
+      if (!v) return;
+      v.requestMeasure();
+      const head = v.state.selection.main.head;
+      v.dispatch({
+        effects: EditorView.scrollIntoView(head, { y: 'center' })
+      });
+    };
+
+    const handle: VimEditorHandle = {
+      simulateKey: (rawKey: string) => {
+        const view = editorRef.current?.view;
+        if (!view || !rawKey) return;
+        const deps = latestHandleDepsRef.current;
+
+        if (rawKey === ':') {
+          const cmd = window.prompt(
+            deps.lang === 'it'
+              ? 'Inserisci comando Vim (es. w, q, %s/a/b/g, tear local)'
+              : 'Enter Vim command (e.g. w, q, %s/a/b/g, tear local)'
+          );
+          if (cmd !== null) {
+            const trimmed = cmd.trim().replace(/^:/, '').trim();
+            if (trimmed) {
+              try {
+                executeVimExCommand(view, trimmed, setPendingKeyInfo);
+              } catch (err: any) {
+                console.error('Vim handleEx error', err);
+                deps.showFlashMessage(
+                  (deps.lang === 'it' ? 'Errore comando: ' : 'Command error: ') + (err?.message || String(err))
+                );
+              }
+            }
+            if (!trimmed.toLowerCase().startsWith('help') && !trimmed.toLowerCase().startsWith('h')) {
+              setTimeout(() => {
+                editorRef.current?.view?.contentDOM.focus();
+              }, 50);
+            }
+          }
+          return;
+        }
+
+        const isAtomicMultiKey =
+          rawKey.length > 1 && !rawKey.startsWith('<') && rawKey !== 'Escape';
+
+        feedVimKeySequence(view, rawKey, {
+          origin: 'user',
+          resetStalePending: isAtomicMultiKey || rawKey === '/',
+          onPendingChange: setPendingKeyInfo,
+        });
+
+        // Entering Insert mode from the mobile bar must synchronously allow Gboard
+        if (rawKey === 'i' && isTouchDeviceRef.current) {
+          view.contentDOM.setAttribute('inputmode', 'text');
+          deps.onSoftKeyboardChange?.(true);
+          view.contentDOM.focus();
+        }
+
+        if (rawKey === 'n' || rawKey === 'N' || rawKey === 'G' || rawKey === 'gg') {
+          scrollCurrentMatch();
+          setTimeout(scrollCurrentMatch, 50);
+          setTimeout(scrollCurrentMatch, 150);
+        }
+      },
+
+      yankCurrentLine: () => {
+        const view = editorRef.current?.view;
+        if (!view) return;
+        const deps = latestHandleDepsRef.current;
+        const yanked = yankCurrentLineAndSync(view, deps.onSyncClipboard, setPendingKeyInfo);
+        if (yanked) {
+          deps.showFlashMessage(
+            deps.lang === 'it' ? 'Riga copiata (yy)' : 'Line yanked (yy)',
+            1800
+          );
+        }
+      },
+
+      pasteAtCursor: async () => {
+        const view = editorRef.current?.view;
+        if (!view) return;
+        const deps = latestHandleDepsRef.current;
+        await pasteVimOrClipboard(view, deps.externalClipboardText, setPendingKeyInfo);
+      },
+
+      insertSnippet: (text: string, offset: number) => {
+        const view = editorRef.current?.view;
+        if (!view) return;
+        insertSnippetAtCursor(view, text, offset);
+      },
+
+      jumpToLine: (line0Based: number) => {
+        const view = editorRef.current?.view;
+        if (!view || isNaN(line0Based)) return;
+        const targetLineNum = Math.max(1, Math.min(line0Based + 1, view.state.doc.lines));
+        const linePos = view.state.doc.line(targetLineNum).from;
+        view.dispatch({
+          selection: { anchor: linePos, head: linePos },
+          effects: EditorView.scrollIntoView(linePos, { y: 'center' })
+        });
+        setCursorPos({ line: targetLineNum, col: 1 });
+        onCursorChangeRef.current?.(targetLineNum, 1);
+        view.contentDOM.focus();
+      },
+
+      openAiAssistant: () => {
+        latestHandleDepsRef.current.handleOpenAiModal();
+      },
+
+      toggleSoftKeyboard: (forceState?: boolean) => {
+        const deps = latestHandleDepsRef.current;
+        const nextState = forceState !== undefined ? forceState : !deps.isSoftKeyboardOpen;
+        deps.onSoftKeyboardChange?.(nextState);
+        const view = editorRef.current?.view;
+        if (view) {
+          if (nextState) {
+            view.contentDOM.setAttribute('inputmode', 'text');
+            view.contentDOM.focus();
+          } else {
+            view.contentDOM.setAttribute('inputmode', 'none');
+            view.contentDOM.blur();
+          }
+        }
+      },
+    };
+
+    editorHandleRef.current = handle;
+    return () => {
+      if (editorHandleRef.current === handle) {
+        editorHandleRef.current = null;
+      }
+    };
+  }, [editorHandleRef]);
 
   const basicSetupOptions = useMemo(() => ({
     lineNumbers: showLineNumbers,
@@ -1784,177 +1839,7 @@ export function VimEditor({
           )}
         </PanelGroup>
       </div>
-      {/* Proxy input for Vim commands on mobile */ }
-      <textarea
-        ref={proxyInputRef}
-        id="vim-hidden-textarea"
-        name="vim-hidden-textarea"
-        autoCapitalize="none"
-
-        autoCorrect="off"
-        spellCheck={false}
-        data-gramm="false"
-        data-form-type="other"
-        data-lpignore="true"
-        data-1p-ignore="true"
-        data-bwignore="true"
-        autoComplete="new-password"
-        className="opacity-0 fixed top-1/2 left-1/2 w-px h-px -z-10 resize-none p-0 m-0 border-0"
-        onInput={(e) => {
-          const val = e.currentTarget.value;
-          if (val) {
-            const cm = getCM(editorRef.current?.view);
-            if (cm && Vim) {
-              (window as any).isVimHandling = true;
-              for (const c of val) {
-                Vim.handleKey(cm, c, 'mapping');
-              }
-              (window as any).isVimHandling = false;
-            }
-            e.currentTarget.value = '';
-          }
-        }}
-        onKeyDown={(e) => {
-          const cm = getCM(editorRef.current?.view);
-          if (!cm || !Vim) return;
-          let key = '';
-          if (e.key === 'Backspace') key = '<Backspace>';
-          else if (e.key === 'Enter') key = '<Enter>';
-          else if (e.key === 'Escape') key = '<Esc>';
-          
-          if (key) {
-             (window as any).isVimHandling = true;
-             Vim.handleKey(cm, key, 'mapping');
-             (window as any).isVimHandling = false;
-          }
-        }}
-      />
-      {/* Hidden elements for auxiliary keyboard to trigger keys in CodeMirror */}
-      <div className="hidden">
-        <button
-          id="simulated-key-trigger"
-          onClick={(e) => {
-             let key = e.currentTarget.getAttribute('data-key');
-             if (key && editorRef.current?.view) {
-                const cm = getCM(editorRef.current.view);
-                if (key === 'Escape') key = '<Esc>';
-                if (cm && Vim) {
-                   if (key === ':') {
-                     let cmd = window.prompt(lang === 'it' ? 'Inserisci comando Vim (es. w, q, tear local)' : 'Enter Vim command (e.g. w, q, tear local)');
-                     if (cmd !== null) {
-                        cmd = cmd.trim();
-                        if (cmd.startsWith(':')) {
-                          cmd = cmd.substring(1).trim();
-                        }
-                        if (cmd) {
-                          try {
-                            Vim.handleEx(cm as any, cmd);
-                          } catch(e) {
-                            console.error('Vim handleEx error', e);
-                            alert('Errore: ' + e.message);
-                          }
-                        }
-                        // Do not forcefully regain focus if the command was 'help', to avoid virtual keyboard popping up
-                        if (!cmd.toLowerCase().startsWith('help') && !cmd.toLowerCase().startsWith('h')) {
-                          setTimeout(() => {
-                            if (editorRef.current?.view) {
-                              editorRef.current.view.contentDOM.focus();
-                            }
-                          }, 50);
-                        }
-                        
-                        // Async test
-                        if (cmd === 'testasync') {
-                           setTimeout(() => {
-                              try {
-                                 cm.operation(() => {
-                                   cm.replaceSelection("ASYNC TEST RESULT\n");
-                                 });
-                                 cm.scrollIntoView(cm.getCursor());
-                              } catch(e) {
-                                 alert("Async insert error: " + e.message);
-                              }
-                           }, 2000);
-                        }
-                     }
-                   } else {
-                     (window as any).isVimHandling = true;
-                     try {
-                       if (key.length > 1 && !key.startsWith('<')) {
-                         for (const ch of key) {
-                           Vim.handleKey(cm, ch, 'mapping');
-                         }
-                       } else {
-                         Vim.handleKey(cm, key, 'mapping');
-                       }
-                     } finally {
-                       (window as any).isVimHandling = false;
-                     }
-                     if (key === 'n' || key === 'N' || key === 'G' || key === 'gg') {
-                       const scrollMatch = () => {
-                         if (editorRef.current?.view) {
-                           const v = editorRef.current.view;
-                           v.requestMeasure();
-                           const head = v.state.selection.main.head;
-                           v.dispatch({
-                             effects: EditorView.scrollIntoView(head, { y: 'center' })
-                           });
-                         }
-                       };
-                       scrollMatch();
-                       setTimeout(scrollMatch, 50);
-                       setTimeout(scrollMatch, 150);
-                     }
-                   }
-                }
-             }
-          }}
-        />
-        <button
-          id="simulated-snippet-trigger"
-          onClick={(e) => {
-             const text = e.currentTarget.getAttribute('data-text');
-             const offsetStr = e.currentTarget.getAttribute('data-offset');
-             if (text && editorRef.current?.view) {
-                const view = editorRef.current.view;
-                const pos = view.state.selection.main.head;
-                view.dispatch({
-                   changes: { from: pos, to: pos, insert: text },
-                   selection: { anchor: pos + text.length + (offsetStr ? parseInt(offsetStr) : 0) }
-                });
-             }
-          }}
-        />
-        <button
-          id="simulated-jump-trigger"
-          onClick={(e) => {
-             const lineStr = e.currentTarget.getAttribute('data-line');
-             if (lineStr !== null && editorRef.current?.view) {
-                const view = editorRef.current.view;
-                const parsed0Based = parseInt(lineStr, 10);
-                if (!isNaN(parsed0Based)) {
-                  const targetLineNum = Math.max(1, Math.min(parsed0Based + 1, view.state.doc.lines));
-                  const linePos = view.state.doc.line(targetLineNum).from;
-                  view.dispatch({
-                    selection: { anchor: linePos, head: linePos },
-                    effects: EditorView.scrollIntoView(linePos, { y: 'center' })
-                  });
-                  setCursorPos({ line: targetLineNum, col: 1 });
-                  onCursorChangeRef.current?.(targetLineNum, 1);
-                  view.contentDOM.focus();
-                }
-             }
-          }}
-        />
-        <button
-          id="simulated-ai-trigger"
-          onClick={() => {
-             handleOpenAiModal();
-          }}
-        />
-      </div>
-      
-          {/* Mode Selection Popover Menu */}
+      {/* Mode Selection Popover Menu */}
           {showModeMenu && (
             <>
               <div className="fixed inset-0 z-40 bg-black/10 dark:bg-black/40" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowModeMenu(false); }} />
@@ -2007,6 +1892,26 @@ export function VimEditor({
             <ChevronUp size={11} className={`transition-transform duration-200 ${showModeMenu ? 'rotate-180' : ''}`} />
           </button>
 
+          {/* Pending Multi-Key Feedback Indicator (d…, r…, y…, g…, 5…) */}
+          {pendingKeyInfo && (
+            <span
+              id="footer-pending-key-badge"
+              className="bg-amber-400 text-zinc-950 dark:bg-amber-500/25 dark:text-amber-300 border border-amber-500/60 px-1.5 h-[18px] my-auto flex items-center gap-1 rounded font-mono font-bold text-[10px] normal-case tracking-normal mr-1.5 shrink-0"
+              title={
+                pendingKeyInfo.awaitingChar
+                  ? (lang === 'it' ? 'In attesa di un carattere letterale (Esc per annullare)' : 'Awaiting literal character (Esc to cancel)')
+                  : (lang === 'it' ? 'Comando Vim in attesa di completamento (Esc per annullare)' : 'Pending Vim command (Esc to cancel)')
+              }
+            >
+              <span>{pendingKeyInfo.sequence}…</span>
+              {pendingKeyInfo.awaitingChar && (
+                <span className="text-[9px] opacity-80">
+                  {lang === 'it' ? '1 car.' : '1 char'}
+                </span>
+              )}
+            </span>
+          )}
+
           {/* Direct CMD (:) Button for Mobile */}
           {isTouchDevice && (
             <button
@@ -2016,29 +1921,29 @@ export function VimEditor({
                 e.stopPropagation();
                 if (editorRef.current?.view) {
                   const view = editorRef.current.view;
-                  const cm = getCM(view);
-                  if (cm && Vim) {
-                    let cmd = window.prompt(lang === 'it' ? 'Inserisci comando Vim (es. w, q, tear local)' : 'Enter Vim command (e.g. w, q, tear local)');
-                    if (cmd !== null) {
-                       cmd = cmd.trim();
-                       if (cmd.startsWith(':')) {
-                         cmd = cmd.substring(1).trim();
-                       }
-                       if (cmd) {
-                         try {
-                           Vim.handleEx(cm as any, cmd);
-                         } catch(e) {
-                           console.error('Vim handleEx error', e);
-                           alert('Errore: ' + e.message);
-                         }
-                       }
-                       if (!cmd.toLowerCase().startsWith('help') && !cmd.toLowerCase().startsWith('h')) {
-                         setTimeout(() => {
-                           if (editorRef.current?.view) {
-                             editorRef.current.view.contentDOM.focus();
-                           }
-                         }, 50);
-                       }
+                  const cmd = window.prompt(
+                    lang === 'it'
+                      ? 'Inserisci comando Vim (es. w, q, %s/a/b/g, tear local)'
+                      : 'Enter Vim command (e.g. w, q, %s/a/b/g, tear local)'
+                  );
+                  if (cmd !== null) {
+                    const trimmed = cmd.trim().replace(/^:/, '').trim();
+                    if (trimmed) {
+                      try {
+                        executeVimExCommand(view, trimmed, setPendingKeyInfo);
+                      } catch (err: any) {
+                        console.error('Vim handleEx error', err);
+                        showFlashMessage(
+                          (lang === 'it' ? 'Errore comando: ' : 'Command error: ') + (err?.message || String(err))
+                        );
+                      }
+                    }
+                    if (!trimmed.toLowerCase().startsWith('help') && !trimmed.toLowerCase().startsWith('h')) {
+                      setTimeout(() => {
+                        if (editorRef.current?.view) {
+                          editorRef.current.view.contentDOM.focus();
+                        }
+                      }, 50);
                     }
                   }
                 }

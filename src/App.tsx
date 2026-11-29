@@ -6,6 +6,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
 import { Toolbar } from './components/Toolbar';
 import { VimEditor } from './components/VimEditor';
+import type { VimEditorHandle } from './lib/mobileVimEngine';
 import { GoogleDocsModal } from './components/GoogleDocsModal';
 import { GoogleDriveIconsModal } from './components/GoogleDriveIconsModal';
 import { PrivacyModal } from './components/PrivacyModal';
@@ -1306,23 +1307,27 @@ export default function App() {
     }
   };
 
-  // Trigger file simulation keys from auxiliary keyboard
+  // Typed imperative bridge to VimEditor's isolated mobile Vim controller (zero hidden DOM triggers)
+  const vimEditorHandleRef = useRef<VimEditorHandle | null>(null);
+
+  // Trigger simulated keys from auxiliary keyboard
   const handleSimulateKey = (key: string) => {
-    const triggerBtn = document.getElementById('simulated-key-trigger');
-    if (triggerBtn) {
-      triggerBtn.setAttribute('data-key', key);
-      triggerBtn.click();
-    }
+    vimEditorHandleRef.current?.simulateKey(key);
   };
 
-  // Trigger simulated insertion of smart code snippets
+  // Trigger atomic line yank (yy) + clipboard sync from auxiliary keyboard
+  const handleYankCurrentLine = () => {
+    vimEditorHandleRef.current?.yankCurrentLine();
+  };
+
+  // Trigger Vim paste (p) with external clipboard fallback from auxiliary keyboard
+  const handlePasteCurrent = () => {
+    void vimEditorHandleRef.current?.pasteAtCursor();
+  };
+
+  // Trigger insertion of smart code snippets with safe cursor offset
   const handleInsertSnippet = (text: string, offset: number) => {
-    const triggerBtn = document.getElementById('simulated-snippet-trigger');
-    if (triggerBtn) {
-      triggerBtn.setAttribute('data-text', text);
-      triggerBtn.setAttribute('data-offset', offset.toString());
-      triggerBtn.click();
-    }
+    vimEditorHandleRef.current?.insertSnippet(text, offset);
   };
 
   // Active cursor line (1-based) synchronized with VimEditor ONLY when Outline panel is visible
@@ -1383,10 +1388,8 @@ export default function App() {
   const handleJumpToLine = (line: number) => {
     const targetLine1Based = line + 1;
     setActiveCursorLine(targetLine1Based);
-    const triggerBtn = document.getElementById('simulated-jump-trigger');
-    if (triggerBtn) {
-      triggerBtn.setAttribute('data-line', line.toString());
-      triggerBtn.click();
+    if (vimEditorHandleRef.current) {
+      vimEditorHandleRef.current.jumpToLine(line);
     } else {
       window.dispatchEvent(new CustomEvent('livia-goto-line', { detail: { line: targetLine1Based } }));
     }
@@ -1394,10 +1397,7 @@ export default function App() {
 
   // Trigger opening the LiViA AI Assistant Modal
   const handleOpenAiAssistant = () => {
-    const triggerBtn = document.getElementById('simulated-ai-trigger');
-    if (triggerBtn) {
-      triggerBtn.click();
-    }
+    vimEditorHandleRef.current?.openAiAssistant();
   };
 
   // State & handler for Gboard / System Keyboard Toggle & VisualViewport tracking
@@ -1461,14 +1461,10 @@ export default function App() {
   }, [isSoftKeyboardOpen]);
 
   const handleToggleSoftKeyboard = (forceState?: boolean) => {
-    const triggerBtn = document.getElementById('simulated-soft-keyboard-toggle');
-    if (triggerBtn) {
-      if (forceState !== undefined) {
-        triggerBtn.setAttribute('data-state', forceState ? 'true' : 'false');
-      } else {
-        triggerBtn.removeAttribute('data-state');
-      }
-      triggerBtn.click();
+    if (vimEditorHandleRef.current) {
+      vimEditorHandleRef.current.toggleSoftKeyboard(forceState);
+    } else {
+      setIsSoftKeyboardOpen(prev => (forceState !== undefined ? forceState : !prev));
     }
   };
 
@@ -2015,7 +2011,7 @@ export default function App() {
           )}
 
                     <VimEditor
-
+            editorHandleRef={vimEditorHandleRef}
             content={content}
             setContent={handleEditorContentChange}
             format={format}
@@ -3641,8 +3637,8 @@ export default function App() {
             <AuxiliaryKeyboard
               mode={activeMode}
               onKeyPress={handleSimulateKey}
-              onYankCurrent={() => handleSimulateKey('y')}
-              onPasteCurrent={() => handleSimulateKey('p')}
+              onYankCurrent={handleYankCurrentLine}
+              onPasteCurrent={handlePasteCurrent}
               onCopyAll={handleCopyAll}
               format={format}
               lang={lang}

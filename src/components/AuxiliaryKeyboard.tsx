@@ -203,8 +203,9 @@ export function AuxiliaryKeyboard({
           {isTouchDevice && onToggleSoftKeyboard && (
             <button
               type="button"
-              onPointerDown={(e) => {
+              onClick={(e) => {
                 e.preventDefault();
+                e.stopPropagation();
                 onToggleSoftKeyboard();
               }}
               className={`min-h-[34px] px-3 py-1 text-xs font-bold rounded-lg shadow-xs transition-all active:scale-95 cursor-pointer border flex items-center gap-1.5 ${

@@ -1,6 +1,7 @@
 import { Vim } from '@replit/codemirror-vim';
 import { EditorView } from '@codemirror/view';
 import { normalizeAiModelTier, getAiModelDisplayName } from '../utils/geminiClient';
+import { withAuthorizedVimExecution } from './mobileVimEngine';
 
 export interface VimCommandsContext {
   lang: string;
@@ -88,9 +89,11 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
         if (insertBelowCursor) {
           insertBelowCursor(readContent);
         } else if (cm?.replaceRange && cm?.getCursor) {
-          const cur = cm.getCursor();
-          const lineText = cm.getLine ? cm.getLine(cur.line) || '' : '';
-          cm.replaceRange('\n' + readContent, { line: cur.line, ch: lineText.length });
+          withAuthorizedVimExecution(cm.cm6, () => {
+            const cur = cm.getCursor();
+            const lineText = cm.getLine ? cm.getLine(cur.line) || '' : '';
+            cm.replaceRange('\n' + readContent, { line: cur.line, ch: lineText.length });
+          });
         }
         showFlashMessage(
           lang === 'it'
@@ -328,38 +331,40 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
         try {
           const finalStr = newText || '';
 
-          if (isUpdate) {
-            let replacedViaStringMatch = false;
-            if (cm.cm6 && insertedPlaceholder) {
-              const view = cm.cm6;
-              const docText = view.state.doc.toString();
-              const idx = docText.indexOf(insertedPlaceholder);
-              if (idx !== -1) {
-                view.dispatch({
-                  changes: { from: idx, to: idx + insertedPlaceholder.length, insert: finalStr + (isSelection ? '' : '\n') }
-                });
-                replacedViaStringMatch = true;
+          withAuthorizedVimExecution(cm.cm6, () => {
+            if (isUpdate) {
+              let replacedViaStringMatch = false;
+              if (cm.cm6 && insertedPlaceholder) {
+                const view = cm.cm6;
+                const docText = view.state.doc.toString();
+                const idx = docText.indexOf(insertedPlaceholder);
+                if (idx !== -1) {
+                  view.dispatch({
+                    changes: { from: idx, to: idx + insertedPlaceholder.length, insert: finalStr + (isSelection ? '' : '\n') }
+                  });
+                  replacedViaStringMatch = true;
+                }
               }
-            }
 
-            if (!replacedViaStringMatch) {
-              const pFrom = isSelection ? fromPos : toPos;
-              const pTo = { line: pFrom.line, ch: pFrom.ch + placeholderLength };
-              try {
-                cm.replaceRange(finalStr + (isSelection ? '' : '\n'), pFrom, pTo);
-              } catch (err: any) {
-                console.error('Errore replaceRange:', err.message);
+              if (!replacedViaStringMatch) {
+                const pFrom = isSelection ? fromPos : toPos;
+                const pTo = { line: pFrom.line, ch: pFrom.ch + placeholderLength };
+                try {
+                  cm.replaceRange(finalStr + (isSelection ? '' : '\n'), pFrom, pTo);
+                } catch (err: any) {
+                  console.error('Errore replaceRange:', err.message);
+                }
               }
-            }
-          } else {
-            insertedPlaceholder = finalStr;
-            if (isSelection) {
-              cm.replaceRange(finalStr, fromPos, toPos);
             } else {
-              cm.replaceRange(finalStr, toPos);
+              insertedPlaceholder = finalStr;
+              if (isSelection) {
+                cm.replaceRange(finalStr, fromPos, toPos);
+              } else {
+                cm.replaceRange(finalStr, toPos);
+              }
+              placeholderLength = finalStr.length;
             }
-            placeholderLength = finalStr.length;
-          }
+          });
 
           setTimeout(() => {
             if (cm.cm6) {
