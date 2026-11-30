@@ -27,8 +27,10 @@ import { kotlin } from '@codemirror/legacy-modes/mode/clike';
 import { VimMode, FileFormat, AiProfile } from '../types';
 import { registerVimCommands, VimCommandsContext } from '../lib/vimCommands';
 import {
+  MobileNormalCaptureController,
   PendingKeyInfo,
   VimEditorHandle,
+  attachMobileNormalCaptureInput,
   createMobileVimExtension,
   executeVimExCommand,
   feedVimKeySequence,
@@ -313,6 +315,11 @@ export function VimEditor({
   }, [insertBelowCursor]);
   const isInsertModeRef = useRef(false);
   const [pendingKeyInfo, setPendingKeyInfo] = useState<PendingKeyInfo | null>(null);
+  const normalCaptureInputRef = useRef<HTMLInputElement | null>(null);
+  const normalCaptureControllerRef = useRef<MobileNormalCaptureController | null>(null);
+  const [isNormalCaptureFocused, setIsNormalCaptureFocused] = useState(false);
+  const isSoftKeyboardOpenRef = useRef<boolean>(Boolean(isSoftKeyboardOpen));
+  isSoftKeyboardOpenRef.current = Boolean(isSoftKeyboardOpen);
   const setContentRef = useRef(setContent);
   useEffect(() => {
     setContentRef.current = setContent;
@@ -528,7 +535,15 @@ export function VimEditor({
         setCursorPos({ line: 1, col: 1 });
         onCursorChangeRef.current?.(1, 1);
         requestAnimationFrame(() => {
-          view.contentDOM.focus();
+          if (
+            isTouchDeviceRef.current &&
+            isSoftKeyboardOpenRef.current &&
+            normalCaptureControllerRef.current
+          ) {
+            normalCaptureControllerRef.current.focus();
+          } else {
+            view.contentDOM.focus();
+          }
         });
       }
     }
@@ -692,10 +707,15 @@ export function VimEditor({
 
     if (isTouchDeviceRef.current) {
       if (newMode === 'insert') {
+        normalCaptureControllerRef.current?.reset();
         view.contentDOM.setAttribute('inputmode', 'text');
         onSoftKeyboardChange?.(true);
+        view.contentDOM.focus();
+      } else if (isSoftKeyboardOpenRef.current && normalCaptureControllerRef.current) {
+        normalCaptureControllerRef.current.focus();
+      } else {
+        view.contentDOM.focus();
       }
-      view.contentDOM.focus();
     }
   };
 
@@ -734,10 +754,45 @@ export function VimEditor({
   }, [content, showPreview]);
   const deferredPreviewContent = useDeferredValue(debouncedPreviewContent);
 
+  // Attach dedicated Layer-1 Normal-mode command capture controller on touch devices
+  useEffect(() => {
+    if (!isTouchDevice) return;
+    const input = normalCaptureInputRef.current;
+    if (!input) return;
+
+    const controller = attachMobileNormalCaptureInput(input, {
+      getView: () => editorRef.current?.view || cmView,
+      isTouchDevice: () => isTouchDeviceRef.current,
+      onPendingChange: setPendingKeyInfo,
+      onEnteredInsertMode: (view) => {
+        onSoftKeyboardChange?.(true);
+        view.contentDOM.setAttribute('inputmode', 'text');
+        view.contentDOM.focus();
+      },
+      onFocusChange: setIsNormalCaptureFocused,
+      scrollCursorAboveKeyboard,
+    });
+
+    normalCaptureControllerRef.current = controller;
+    return () => {
+      controller.destroy();
+      if (normalCaptureControllerRef.current === controller) {
+        normalCaptureControllerRef.current = null;
+      }
+      setIsNormalCaptureFocused(false);
+    };
+  }, [isTouchDevice, cmView, onSoftKeyboardChange, scrollCursorAboveKeyboard]);
+
   const mobileVimExtension = useMemo(
     () =>
       createMobileVimExtension({
         isTouchDevice: () => isTouchDeviceRef.current,
+        isSoftKeyboardOpen: () => isSoftKeyboardOpenRef.current,
+        focusNormalCapture: () => {
+          if (!normalCaptureControllerRef.current) return false;
+          normalCaptureControllerRef.current.focus();
+          return true;
+        },
         onPendingChange: setPendingKeyInfo,
         scrollCursorAboveKeyboard,
       }),
@@ -1085,12 +1140,23 @@ export function VimEditor({
             
             if (!result?.toLowerCase().startsWith('help') && !result?.toLowerCase().startsWith('h')) {
               setTimeout(() => {
-                if (editorRef.current?.view) {
-                  editorRef.current.view.contentDOM.focus();
+                const v = editorRef.current?.view;
+                if (!v) return;
+                const currentCm = getCM(v) as any;
+                if (
+                  isTouchDeviceRef.current &&
+                  isSoftKeyboardOpenRef.current &&
+                  !currentCm?.state?.vim?.insertMode &&
+                  normalCaptureControllerRef.current
+                ) {
+                  normalCaptureControllerRef.current.focus();
+                } else {
+                  v.contentDOM.focus();
                 }
               }, 50);
             } else {
               setTimeout(() => {
+                normalCaptureControllerRef.current?.blur();
                 if (editorRef.current?.view) {
                   editorRef.current.view.contentDOM.blur();
                 }
@@ -1201,9 +1267,19 @@ export function VimEditor({
         m = 'insert';
         isInsertModeRef.current = true;
         setPendingKeyInfo(null);
+        normalCaptureControllerRef.current?.reset();
         onSoftKeyboardChange?.(true);
+        if (isTouchDeviceRef.current) {
+          view.contentDOM.setAttribute('inputmode', 'text');
+        }
       } else {
+        const wasInsert = isInsertModeRef.current;
         isInsertModeRef.current = false;
+        // When exiting Insert mode while mobile keyboard stays open, immediately hand
+        // focus to the clean Normal-mode capture input so dd / r work without EditContext!
+        if (wasInsert && isTouchDeviceRef.current && isSoftKeyboardOpenRef.current) {
+          normalCaptureControllerRef.current?.focus();
+        }
       }
       if (e.mode === 'visual') {
         if (e.subMode === 'linewise') m = 'visual-line';
@@ -1321,7 +1397,19 @@ export function VimEditor({
             }
             if (!trimmed.toLowerCase().startsWith('help') && !trimmed.toLowerCase().startsWith('h')) {
               setTimeout(() => {
-                editorRef.current?.view?.contentDOM.focus();
+                const v = editorRef.current?.view;
+                if (!v) return;
+                const currentCm = getCM(v) as any;
+                if (
+                  isTouchDeviceRef.current &&
+                  isSoftKeyboardOpenRef.current &&
+                  !currentCm?.state?.vim?.insertMode &&
+                  normalCaptureControllerRef.current
+                ) {
+                  normalCaptureControllerRef.current.focus();
+                } else {
+                  v.contentDOM.focus();
+                }
               }, 50);
             }
           }
@@ -1337,11 +1425,17 @@ export function VimEditor({
           onPendingChange: setPendingKeyInfo,
         });
 
-        // Entering Insert mode from the mobile bar must synchronously allow Gboard
-        if (rawKey === 'i' && isTouchDeviceRef.current) {
-          view.contentDOM.setAttribute('inputmode', 'text');
-          deps.onSoftKeyboardChange?.(true);
-          view.contentDOM.focus();
+        // Sync focus on touch devices immediately after any mode transition
+        if (isTouchDeviceRef.current) {
+          const currentCm = getCM(view) as any;
+          if (currentCm?.state?.vim?.insertMode) {
+            normalCaptureControllerRef.current?.reset();
+            view.contentDOM.setAttribute('inputmode', 'text');
+            deps.onSoftKeyboardChange?.(true);
+            view.contentDOM.focus();
+          } else if (isSoftKeyboardOpenRef.current && normalCaptureControllerRef.current) {
+            normalCaptureControllerRef.current.focus();
+          }
         }
 
         if (rawKey === 'n' || rawKey === 'N' || rawKey === 'G' || rawKey === 'gg') {
@@ -1398,13 +1492,23 @@ export function VimEditor({
       toggleSoftKeyboard: (forceState?: boolean) => {
         const deps = latestHandleDepsRef.current;
         const nextState = forceState !== undefined ? forceState : !deps.isSoftKeyboardOpen;
+        isSoftKeyboardOpenRef.current = nextState;
         deps.onSoftKeyboardChange?.(nextState);
         const view = editorRef.current?.view;
         if (view) {
+          const currentCm = getCM(view) as any;
+          const inInsert = Boolean(currentCm?.state?.vim?.insertMode);
           if (nextState) {
-            view.contentDOM.setAttribute('inputmode', 'text');
-            view.contentDOM.focus();
+            if (inInsert || !isTouchDeviceRef.current || !normalCaptureControllerRef.current) {
+              view.contentDOM.setAttribute('inputmode', 'text');
+              view.contentDOM.focus();
+            } else {
+              // Normal/Visual mode on touch devices: focus the dedicated clean capture input
+              // so Android Chrome EditContext & Gboard word composition never hijack dd / r!
+              normalCaptureControllerRef.current.focus();
+            }
           } else {
+            normalCaptureControllerRef.current?.blur();
             view.contentDOM.setAttribute('inputmode', 'none');
             view.contentDOM.blur();
           }
@@ -1661,20 +1765,28 @@ export function VimEditor({
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    if (editorHandleRef?.current) {
+                      editorHandleRef.current.toggleSoftKeyboard();
+                      return;
+                    }
                     const nextState = !isSoftKeyboardOpen;
+                    isSoftKeyboardOpenRef.current = nextState;
                     onSoftKeyboardChange(nextState);
-                    
-                    // Call focus/blur synchronously within the user event handler
-                    // This is strictly required by iOS/Android to show the keyboard reliably.
-                    // We also MUST set inputmode synchronously on the DOM node before calling focus,
-                    // otherwise the browser will see inputmode="none" during the focus event and suppress the keyboard.
-                    if (editorRef.current?.view) {
+                    const view = editorRef.current?.view;
+                    if (view) {
+                      const currentCm = getCM(view) as any;
+                      const inInsert = Boolean(currentCm?.state?.vim?.insertMode);
                       if (nextState) {
-                        editorRef.current.view.contentDOM.setAttribute('inputmode', 'text');
-                        editorRef.current.view.contentDOM.focus();
+                        if (inInsert || !normalCaptureControllerRef.current) {
+                          view.contentDOM.setAttribute('inputmode', 'text');
+                          view.contentDOM.focus();
+                        } else {
+                          normalCaptureControllerRef.current.focus();
+                        }
                       } else {
-                        editorRef.current.view.contentDOM.setAttribute('inputmode', 'none');
-                        editorRef.current.view.contentDOM.blur();
+                        normalCaptureControllerRef.current?.blur();
+                        view.contentDOM.setAttribute('inputmode', 'none');
+                        view.contentDOM.blur();
                       }
                     }
                   }}
@@ -1711,7 +1823,24 @@ export function VimEditor({
               className={`flex relative overflow-hidden bg-gray-50 dark:bg-[#16181D] transition-colors duration-200 min-w-0 min-h-0`}
             >
             
-          <div className={`flex-1 overflow-hidden ${currentMode === 'insert' ? 'cm-mode-insert' : 'cm-mode-' + currentMode}`} style={{ fontSize: `${editorFontSize}px` }}>
+          <div className={`flex-1 overflow-hidden ${currentMode === 'insert' ? 'cm-mode-insert' : 'cm-mode-' + currentMode} ${isNormalCaptureFocused ? 'livia-normal-capture-focused' : ''}`} style={{ fontSize: `${editorFontSize}px` }}>
+            {isTouchDevice && (
+              <input
+                ref={normalCaptureInputRef}
+                id="livia-mobile-normal-capture"
+                type="text"
+                inputMode="text"
+                enterKeyHint="done"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                data-gramm="false"
+                tabIndex={-1}
+                aria-label={lang === 'it' ? 'Input comandi Vim modalità normale' : 'Vim Normal Mode command input'}
+                className="fixed top-0 left-0 w-px h-px opacity-0 pointer-events-none -z-10 border-0 p-0 m-0 text-[16px] caret-transparent"
+              />
+            )}
             <CodeMirror
               ref={editorRef}
               value={content}
@@ -1940,8 +2069,18 @@ export function VimEditor({
                     }
                     if (!trimmed.toLowerCase().startsWith('help') && !trimmed.toLowerCase().startsWith('h')) {
                       setTimeout(() => {
-                        if (editorRef.current?.view) {
-                          editorRef.current.view.contentDOM.focus();
+                        const v = editorRef.current?.view;
+                        if (!v) return;
+                        const currentCm = getCM(v) as any;
+                        if (
+                          isTouchDeviceRef.current &&
+                          isSoftKeyboardOpenRef.current &&
+                          !currentCm?.state?.vim?.insertMode &&
+                          normalCaptureControllerRef.current
+                        ) {
+                          normalCaptureControllerRef.current.focus();
+                        } else {
+                          v.contentDOM.focus();
                         }
                       }, 50);
                     }

@@ -27,8 +27,26 @@ export interface VimEditorHandle {
 
 export interface MobileVimExtensionOptions {
   isTouchDevice: () => boolean;
+  isSoftKeyboardOpen?: () => boolean;
+  focusNormalCapture?: () => boolean;
   onPendingChange?: (info: PendingKeyInfo | null) => void;
   scrollCursorAboveKeyboard?: (view: EditorView) => void;
+}
+
+export interface MobileNormalCaptureOptions {
+  getView: () => EditorView | null;
+  isTouchDevice: () => boolean;
+  onPendingChange?: (info: PendingKeyInfo | null) => void;
+  onEnteredInsertMode?: (view: EditorView) => void;
+  onFocusChange?: (focused: boolean) => void;
+  scrollCursorAboveKeyboard?: (view: EditorView) => void;
+}
+
+export interface MobileNormalCaptureController {
+  focus: () => void;
+  blur: () => void;
+  reset: () => void;
+  destroy: () => void;
 }
 
 export interface FeedVimKeyOptions {
@@ -100,31 +118,44 @@ export function isAuthorizedVimTransaction(
 }
 
 /**
- * Pure helper that extracts only the newly typed delta from Android Gboard
- * cumulative `insertCompositionText` buffers (e.g. "d" -> "dd" yields "d";
- * "r" -> "ra" yields "a").
+ * Pure helper that extracts ONLY the newly inserted/changed characters between
+ * `prevComposition` and `nextComposition` using common-prefix + common-suffix diffing.
+ *
+ * Handles:
+ * - Cumulative Gboard buffers: "" -> "d" ("d"), "d" -> "dd" ("d"), "r" -> "rx" ("x")
+ * - Mid-word Gboard composition: "hello" -> "hdello" ("d"), "hdello" -> "hddello" ("d"),
+ *   "hello" -> "hrello" ("r"), "hrello" -> "hrxello" ("x")
+ * - Backspace shrinkage: "dd" -> "d" (""), "hello" -> "helo" ("")
  */
 export function extractImeDelta(prevComposition: string, nextComposition: string): string {
   if (!nextComposition) return '';
   if (!prevComposition) return nextComposition;
   if (nextComposition === prevComposition) return '';
 
-  if (nextComposition.startsWith(prevComposition)) {
-    return nextComposition.slice(prevComposition.length);
+  // 1. Find longest common prefix
+  let prefixLen = 0;
+  const minLen = Math.min(prevComposition.length, nextComposition.length);
+  while (prefixLen < minLen && prevComposition[prefixLen] === nextComposition[prefixLen]) {
+    prefixLen++;
   }
 
-  // Composition shrank (backspace inside composing word)
-  if (prevComposition.startsWith(nextComposition)) {
+  // 2. Find longest common suffix that does not overlap the prefix
+  let suffixLen = 0;
+  const maxSuffix = minLen - prefixLen;
+  while (
+    suffixLen < maxSuffix &&
+    prevComposition[prevComposition.length - 1 - suffixLen] ===
+      nextComposition[nextComposition.length - 1 - suffixLen]
+  ) {
+    suffixLen++;
+  }
+
+  // Pure deletion / backspace inside the buffer -> no newly inserted chars
+  if (prefixLen + suffixLen >= nextComposition.length) {
     return '';
   }
 
-  // Find longest common prefix and return only the newly changed suffix
-  let commonLen = 0;
-  const maxLen = Math.min(prevComposition.length, nextComposition.length);
-  while (commonLen < maxLen && prevComposition[commonLen] === nextComposition[commonLen]) {
-    commonLen++;
-  }
-  return nextComposition.slice(commonLen);
+  return nextComposition.slice(prefixLen, nextComposition.length - suffixLen);
 }
 
 const OPERATOR_KEY_LABELS: Record<string, string> = {
@@ -492,12 +523,262 @@ const IGNORED_MODIFIER_AND_IME_KEYS = new Set([
   'ScrollLock',
 ]);
 
+const ARROW_TO_VIM_MOTION: Record<string, string> = {
+  ArrowLeft: 'h',
+  ArrowRight: 'l',
+  ArrowUp: 'k',
+  ArrowDown: 'j',
+};
+
+/**
+ * Layer 1 (Primary Mobile Path): Dedicated always-empty `<input>` controller for
+ * Normal/Visual mode on touch devices.
+ *
+ * Completely bypasses Android Chrome 126+ `EditContextManager` (`revertPending` /
+ * `composing.drifted`) and Gboard's surrounding-word composition ("hello" -> "hdello"),
+ * guaranteeing 100% deterministic `dd`, `r<char>`, `dw`, `5G`, `f<char>`, etc.
+ * Automatically and synchronously hands focus over to `view.contentDOM` the instant
+ * any command (`i`, `a`, `o`, `O`, `cw`, `cc`, `R`) enters Insert/Replace mode.
+ */
+export function attachMobileNormalCaptureInput(
+  input: HTMLInputElement,
+  options: MobileNormalCaptureOptions
+): MobileNormalCaptureController {
+  let isComposing = false;
+  let lastValue = '';
+  let lastKeydown: { key: string; time: number } | null = null;
+
+  const clearInputSafe = () => {
+    lastValue = '';
+    if (input.value !== '') {
+      input.value = '';
+    }
+  };
+
+  const handoffToInsertMode = (view: EditorView) => {
+    isComposing = false;
+    lastKeydown = null;
+    clearInputSafe();
+    if (options.onEnteredInsertMode) {
+      options.onEnteredInsertMode(view);
+    } else {
+      try {
+        view.contentDOM.setAttribute('inputmode', 'text');
+        view.contentDOM.focus();
+      } catch {
+        // Non-fatal in headless environments
+      }
+    }
+  };
+
+  const dispatchVimAndSyncMode = (view: EditorView, keys: string) => {
+    feedVimKeySequence(view, keys, {
+      origin: 'user',
+      onPendingChange: options.onPendingChange,
+    });
+
+    const cm = getCM(view) as any;
+    if (cm?.state?.vim?.insertMode) {
+      handoffToInsertMode(view);
+      return;
+    }
+
+    options.scrollCursorAboveKeyboard?.(view);
+  };
+
+  const onCompositionStart = () => {
+    isComposing = true;
+    lastValue = input.value;
+  };
+
+  const onCompositionEnd = () => {
+    const view = options.getView();
+    isComposing = false;
+
+    if (view && options.isTouchDevice()) {
+      const cm = getCM(view) as any;
+      if (!cm?.state?.vim?.insertMode) {
+        const nextValue = input.value;
+        const delta = extractImeDelta(lastValue, nextValue);
+        const now = Date.now();
+        if (
+          delta &&
+          !(lastKeydown && delta === lastKeydown.key && now - lastKeydown.time < 60)
+        ) {
+          lastKeydown = null;
+          dispatchVimAndSyncMode(view, delta);
+        } else if (delta) {
+          lastKeydown = null;
+        }
+      }
+    }
+
+    clearInputSafe();
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (!options.isTouchDevice()) return;
+    const view = options.getView();
+    if (!view) return;
+
+    const cm = getCM(view) as any;
+    if (cm?.state?.vim?.insertMode) {
+      handoffToInsertMode(view);
+      return;
+    }
+
+    if (!event.key || IGNORED_MODIFIER_AND_IME_KEYS.has(event.key)) {
+      return;
+    }
+
+    // Do not intercept mid-composition letters; let `input` extract exact delta
+    if ((event as any).isComposing && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      return;
+    }
+
+    let vimKey: string | null = null;
+    if (ARROW_TO_VIM_MOTION[event.key]) {
+      vimKey = ARROW_TO_VIM_MOTION[event.key];
+    } else if (event.key === 'Escape') {
+      vimKey = '<Esc>';
+    } else if (event.key === 'Enter') {
+      vimKey = '<Enter>';
+    } else if (event.key === 'Backspace') {
+      vimKey = '<Backspace>';
+    } else if ((Vim as any).vimKeyFromEvent) {
+      vimKey = (Vim as any).vimKeyFromEvent(event, cm?.state?.vim) || null;
+    } else if (event.key.length === 1) {
+      vimKey = event.key;
+    }
+
+    if (!vimKey) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    lastKeydown = { key: vimKey, time: Date.now() };
+    dispatchVimAndSyncMode(view, vimKey);
+
+    if (!isComposing) {
+      clearInputSafe();
+    }
+  };
+
+  const onInput = (event: Event) => {
+    if (!options.isTouchDevice()) return;
+    const view = options.getView();
+    if (!view) return;
+
+    const cm = getCM(view) as any;
+    if (cm?.state?.vim?.insertMode) {
+      handoffToInsertMode(view);
+      return;
+    }
+
+    const inputEvent = event as InputEvent;
+    const inputType = inputEvent.inputType || '';
+    const nextValue = input.value;
+    const now = Date.now();
+
+    if (inputType === 'insertCompositionText') {
+      isComposing = true;
+    }
+
+    let delta = '';
+    if (inputType === 'deleteContentBackward') {
+      delta = '<Backspace>';
+      lastValue = nextValue;
+    } else if (inputType === 'insertLineBreak' || inputType === 'insertParagraph') {
+      delta = '<Enter>';
+      lastValue = nextValue;
+    } else {
+      delta = extractImeDelta(lastValue, nextValue);
+      if (!delta && nextValue.length < lastValue.length) {
+        delta = '<Backspace>';
+      }
+      lastValue = nextValue;
+    }
+
+    // Consume at most ONE exact duplicate if keydown already handled this exact key
+    if (delta && lastKeydown && delta === lastKeydown.key && now - lastKeydown.time < 60) {
+      lastKeydown = null;
+    } else if (delta) {
+      lastKeydown = null;
+      dispatchVimAndSyncMode(view, delta);
+    }
+
+    // Never wipe `input.value` mid-composition (breaks Gboard InputConnection);
+    // wipe immediately whenever not composing so the capture buffer stays spotless.
+    if (!isComposing && inputType !== 'insertCompositionText') {
+      clearInputSafe();
+    }
+  };
+
+  const onFocus = () => {
+    isComposing = false;
+    lastKeydown = null;
+    clearInputSafe();
+    options.onFocusChange?.(true);
+  };
+
+  const onBlur = () => {
+    isComposing = false;
+    lastKeydown = null;
+    clearInputSafe();
+    options.onFocusChange?.(false);
+  };
+
+  input.addEventListener('compositionstart', onCompositionStart);
+  input.addEventListener('compositionend', onCompositionEnd);
+  input.addEventListener('keydown', onKeyDown);
+  input.addEventListener('input', onInput);
+  input.addEventListener('focus', onFocus);
+  input.addEventListener('blur', onBlur);
+
+  return {
+    focus: () => {
+      if (!isComposing) {
+        clearInputSafe();
+      }
+      try {
+        input.focus({ preventScroll: true });
+      } catch {
+        input.focus();
+      }
+    },
+    blur: () => {
+      isComposing = false;
+      lastKeydown = null;
+      clearInputSafe();
+      try {
+        input.blur();
+      } catch {
+        // Non-fatal
+      }
+    },
+    reset: () => {
+      isComposing = false;
+      lastKeydown = null;
+      clearInputSafe();
+    },
+    destroy: () => {
+      input.removeEventListener('compositionstart', onCompositionStart);
+      input.removeEventListener('compositionend', onCompositionEnd);
+      input.removeEventListener('keydown', onKeyDown);
+      input.removeEventListener('input', onInput);
+      input.removeEventListener('focus', onFocus);
+      input.removeEventListener('blur', onBlur);
+    },
+  };
+}
+
 interface MobileImeTracker {
   isComposing: boolean;
   lastCompositionData: string;
   lastHandledKey: string;
   lastHandledKeyTime: number;
-  suppressInputHandlerUntil: number;
+  /** Single-use exact-text dedup set ONLY by keydown/beforeinput (never by inputHandler itself!). */
+  pendingInputHandlerDedup: { text: string; time: number } | null;
 }
 
 /**
@@ -508,24 +789,63 @@ interface MobileImeTracker {
 export function createMobileVimExtension(options: MobileVimExtensionOptions): Extension {
   const viewRef: { current: EditorView | null } = { current: null };
   let touchStart: { x: number; y: number; time: number } | null = null;
+  let lastQuickTapTime = 0;
 
   const ime: MobileImeTracker = {
     isComposing: false,
     lastCompositionData: '',
     lastHandledKey: '',
     lastHandledKeyTime: 0,
-    suppressInputHandlerUntil: 0,
+    pendingInputHandlerDedup: null,
   };
 
   const viewCapturePlugin = ViewPlugin.fromClass(
     class {
+      private editContextTarget: EventTarget | null = null;
+      private onEcCompStart = () => {
+        if (!options.isTouchDevice()) return;
+        const v = viewRef.current;
+        if (v && !isInInsertMode(v)) {
+          ime.isComposing = true;
+          ime.lastCompositionData = '';
+        }
+      };
+      private onEcCompEnd = () => {
+        if (!options.isTouchDevice()) return;
+        ime.isComposing = false;
+        ime.lastCompositionData = '';
+      };
+
       constructor(view: EditorView) {
         viewRef.current = view;
+        this.bindEditContext(view);
       }
+
+      private bindEditContext(view: EditorView) {
+        const ec = (view as any)?.observer?.editContext?.editContext as EventTarget | undefined;
+        if (ec && ec !== this.editContextTarget) {
+          this.unbindEditContext();
+          this.editContextTarget = ec;
+          ec.addEventListener('compositionstart', this.onEcCompStart);
+          ec.addEventListener('compositionend', this.onEcCompEnd);
+        }
+      }
+
+      private unbindEditContext() {
+        if (this.editContextTarget) {
+          this.editContextTarget.removeEventListener('compositionstart', this.onEcCompStart);
+          this.editContextTarget.removeEventListener('compositionend', this.onEcCompEnd);
+          this.editContextTarget = null;
+        }
+      }
+
       update(update: { view: EditorView }) {
         viewRef.current = update.view;
+        this.bindEditContext(update.view);
       }
+
       destroy() {
+        this.unbindEditContext();
         viewRef.current = null;
       }
     }
@@ -534,6 +854,18 @@ export function createMobileVimExtension(options: MobileVimExtensionOptions): Ex
   const isInInsertMode = (view: EditorView): boolean => {
     const cm = getCM(view) as any;
     return Boolean(cm?.state?.vim?.insertMode);
+  };
+
+  const hasActiveTextSelection = (view: EditorView): boolean => {
+    const cm = getCM(view) as any;
+    const isVimVisual = Boolean(cm?.state?.vim?.visualMode);
+    const sel = view.state.selection.main;
+    const domSel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+    return (
+      isVimVisual ||
+      !sel.empty ||
+      Boolean(domSel && !domSel.isCollapsed && domSel.toString().length > 0)
+    );
   };
 
   const domHandlers = Prec.high(
@@ -559,25 +891,26 @@ export function createMobileVimExtension(options: MobileVimExtensionOptions): Ex
           const dt = Date.now() - touchStart.time;
           touchStart = null;
 
-          const cm = getCM(view) as any;
-          const isVimVisual = Boolean(cm?.state?.vim?.visualMode);
-          const sel = view.state.selection.main;
-          const domSel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
-          const hasActiveRange =
-            isVimVisual ||
-            !sel.empty ||
-            Boolean(domSel && !domSel.isCollapsed && domSel.toString().length > 0);
+          const hasActiveRange = hasActiveTextSelection(view);
 
           if (!hasActiveRange && dx < 12 && dy < 12 && dt < 350) {
             const pos = view.posAtCoords({ x: touch.clientX, y: touch.clientY }, false);
             if (pos !== null) {
+              lastQuickTapTime = Date.now();
               view.dispatch({
                 selection: { anchor: pos, head: pos },
                 scrollIntoView: true,
               });
-              if (!view.hasFocus) {
+
+              const redirectedToCapture =
+                !isInInsertMode(view) &&
+                Boolean(options.isSoftKeyboardOpen?.()) &&
+                Boolean(options.focusNormalCapture?.());
+
+              if (!redirectedToCapture && !view.hasFocus) {
                 view.contentDOM.focus();
               }
+
               if (options.scrollCursorAboveKeyboard) {
                 setTimeout(() => options.scrollCursorAboveKeyboard?.(view), 60);
                 setTimeout(() => options.scrollCursorAboveKeyboard?.(view), 200);
@@ -585,6 +918,22 @@ export function createMobileVimExtension(options: MobileVimExtensionOptions): Ex
               }
             }
           }
+        }
+        return false;
+      },
+
+      focus(_event, view) {
+        if (!options.isTouchDevice()) return false;
+        // If a quick tap in Normal mode caused Android Chrome's compatibility focus
+        // to bounce back onto contentDOM while soft keyboard is open, keep focus on
+        // the clean Normal-mode capture input (without touching long-press selections).
+        if (
+          !isInInsertMode(view) &&
+          options.isSoftKeyboardOpen?.() &&
+          Date.now() - lastQuickTapTime < 350 &&
+          !hasActiveTextSelection(view)
+        ) {
+          options.focusNormalCapture?.();
         }
         return false;
       },
@@ -615,7 +964,7 @@ export function createMobileVimExtension(options: MobileVimExtensionOptions): Ex
           if (event.key === 'Escape') {
             ime.lastHandledKey = '<Esc>';
             ime.lastHandledKeyTime = Date.now();
-            ime.suppressInputHandlerUntil = Date.now() + 140;
+            ime.pendingInputHandlerDedup = { text: '<Esc>', time: Date.now() };
             ime.isComposing = false;
             ime.lastCompositionData = '';
             event.preventDefault();
@@ -639,9 +988,10 @@ export function createMobileVimExtension(options: MobileVimExtensionOptions): Ex
           : event.key;
         if (!vimKey) return false;
 
+        const now = Date.now();
         ime.lastHandledKey = vimKey;
-        ime.lastHandledKeyTime = Date.now();
-        ime.suppressInputHandlerUntil = Date.now() + 140;
+        ime.lastHandledKeyTime = now;
+        ime.pendingInputHandlerDedup = { text: vimKey, time: now };
         event.preventDefault();
         event.stopPropagation();
 
@@ -690,7 +1040,7 @@ export function createMobileVimExtension(options: MobileVimExtensionOptions): Ex
         }
 
         if (delta) {
-          ime.suppressInputHandlerUntil = now + 180;
+          ime.pendingInputHandlerDedup = { text: delta, time: now };
           feedVimKeySequence(view, delta, {
             origin: 'user',
             onPendingChange: options.onPendingChange,
@@ -706,13 +1056,15 @@ export function createMobileVimExtension(options: MobileVimExtensionOptions): Ex
   );
 
   /**
-   * Highest-precedence inputHandler for touch Normal/Visual mode:
-   * - Absorbs duplicate text events already dispatched by `keydown`/`beforeinput`.
-   * - Cleanly handles keyboards that deliver text directly to `inputHandler`
-   *   (including `r<char>` even while `view.composing` is true!).
+   * Layer 2 (Defense-in-Depth on contentDOM): Highest-precedence inputHandler for
+   * touch Normal/Visual mode.
+   * - NEVER self-suppresses rapid consecutive keystrokes (`dd`, `r<char>` < 140ms apart!).
+   * - Absorbs at most ONE exact duplicate already dispatched by `keydown`/`beforeinput`.
+   * - Cleanly handles Android Chrome 126+ `EditContext` single-char diffs AND
+   *   mid-word Gboard replacements ("hello" -> "hdello" -> "hddello").
    */
   const touchInputHandler = Prec.highest(
-    EditorView.inputHandler.of((view, _from, _to, text) => {
+    EditorView.inputHandler.of((view, from, to, text) => {
       if (!options.isTouchDevice()) return false;
       if (isInInsertMode(view)) return false;
 
@@ -721,20 +1073,41 @@ export function createMobileVimExtension(options: MobileVimExtensionOptions): Ex
         return false;
       }
 
-      const now = Date.now();
-      if (now < ime.suppressInputHandlerUntil) {
-        return true;
-      }
-
       if (text && text !== '\0\0') {
-        const delta = ime.isComposing
-          ? extractImeDelta(ime.lastCompositionData, text)
-          : text;
+        const replacedSlice = from < to ? view.state.doc.sliceString(from, to) : '';
+        let delta = '';
+
+        if (
+          ime.isComposing &&
+          ime.lastCompositionData.length > 0 &&
+          text.length > 1 &&
+          text !== ime.lastCompositionData
+        ) {
+          delta = extractImeDelta(ime.lastCompositionData, text);
+        } else if (replacedSlice.length > 0) {
+          delta = extractImeDelta(replacedSlice, text);
+        } else {
+          delta = text;
+        }
+
         if (ime.isComposing) {
           ime.lastCompositionData = text;
         }
+
+        const now = Date.now();
+        if (
+          delta &&
+          ime.pendingInputHandlerDedup &&
+          ime.pendingInputHandlerDedup.text === delta &&
+          now - ime.pendingInputHandlerDedup.time < 80
+        ) {
+          // Absorb this single duplicate from keydown/beforeinput and clear immediately
+          ime.pendingInputHandlerDedup = null;
+          return true;
+        }
+
         if (delta) {
-          ime.suppressInputHandlerUntil = now + 140;
+          ime.pendingInputHandlerDedup = null;
           feedVimKeySequence(view, delta, {
             origin: 'user',
             onPendingChange: options.onPendingChange,

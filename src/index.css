@@ -109,3 +109,18 @@ vite-error-overlay { display: none !important; }
 .cm-panels, .cm-panel, .cm-vim-panel {
   z-index: 10 !important;
 }
+
+/* Keep Vim block cursor solid & legible when mobile Normal-mode capture input holds focus */
+.livia-normal-capture-focused .cm-fat-cursor {
+  background: #059669 !important;
+  color: #ffffff !important;
+  outline: none !important;
+  opacity: 0.8 !important;
+}
+.dark .livia-normal-capture-focused .cm-fat-cursor {
+  background: #8ab4f8 !important;
+  color: #0d0f12 !important;
+  outline: none !important;
+  opacity: 0.85 !important;
+}
+

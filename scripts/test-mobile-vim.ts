@@ -44,6 +44,7 @@ import { history } from '@codemirror/commands';
 import { vim, Vim, getCM } from '@replit/codemirror-vim';
 import {
   PendingKeyInfo,
+  attachMobileNormalCaptureInput,
   createMobileVimExtension,
   executeVimExCommand,
   extractImeDelta,
@@ -64,6 +65,7 @@ interface Harness {
   fireGboardComposition: (cumulativeData: string) => void;
   fireGboardInsertText: (text: string) => void;
   fireKeydown: (key: string, opts?: { ctrlKey?: boolean; shiftKey?: boolean }) => void;
+  fireEditContextInputHandler: (from: number, to: number, text: string) => boolean;
   destroy: () => void;
 }
 
@@ -142,6 +144,17 @@ function createHarness(initialDoc: string, isTouch = true): Harness {
       });
       view.contentDOM.dispatchEvent(kd);
     },
+    fireEditContextInputHandler: (from: number, to: number, text: string) => {
+      // Directly invokes registered EditorView.inputHandler facets exactly as Android Chrome 126+
+      // EditContextManager -> applyDOMChangeInner does (skipping beforeinput completely!)
+      const handlers = view.state.facet(EditorView.inputHandler);
+      for (const h of handlers) {
+        if (h(view, from, to, text, () => view.state.update({ changes: { from, to, insert: text } }))) {
+          return true;
+        }
+      }
+      return false;
+    },
     destroy: () => {
       view.destroy();
       parent.remove();
@@ -168,7 +181,7 @@ async function runSuite() {
   console.log('\nLiViA Mobile & Desktop Vim Anti-Regression Suite\n');
 
   // --- 1. Pure Helpers ---
-  await test('extractImeDelta extracts exact delta on Gboard cumulative composition', () => {
+  await test('extractImeDelta extracts exact delta on Gboard cumulative AND mid-word composition', () => {
     assert.equal(extractImeDelta('', 'd'), 'd');
     assert.equal(extractImeDelta('d', 'dd'), 'd');
     assert.equal(extractImeDelta('dd', 'ddd'), 'd');
@@ -177,6 +190,12 @@ async function runSuite() {
     assert.equal(extractImeDelta('dd', 'd'), '');
     assert.equal(extractImeDelta('ab', 'ac'), 'c');
     assert.equal(extractImeDelta('d', 'd'), '');
+    // Mid-word Gboard composition (cursor inside "hello")
+    assert.equal(extractImeDelta('hello', 'hdello'), 'd');
+    assert.equal(extractImeDelta('hdello', 'hddello'), 'd');
+    assert.equal(extractImeDelta('hello', 'hrello'), 'r');
+    assert.equal(extractImeDelta('hrello', 'hrxello'), 'x');
+    assert.equal(extractImeDelta('hello', 'helo'), '');
   });
 
   await test('tokenizeVimKeys handles single, multi-key, and angle-bracket tokens', () => {
@@ -515,6 +534,170 @@ async function runSuite() {
       feedVimKeySequence(h.view, 'D', { origin: 'user' });
       assert.equal(h.getText(), 'Desktop line 2');
     } finally {
+      h.destroy();
+    }
+  });
+
+  // --- 6. Android Chrome 126+ EditContext (Layer 2 Defense-in-Depth on contentDOM) ---
+  await test('Android Chrome 126+ EditContext: rapid dd (0ms apart) is NEVER self-suppressed on contentDOM', () => {
+    const h = createHarness('first line\nsecond line\nthird line', true);
+    try {
+      // Simulate Chrome 126+ EditContext delivering two "d" keys 0ms apart directly to inputHandler
+      h.view.contentDOM.dispatchEvent(new (domWindow as any).CompositionEvent('compositionstart', { bubbles: true }));
+      assert.equal(h.fireEditContextInputHandler(0, 0, 'd'), true);
+      assert.deepEqual(h.getLastPending(), { sequence: 'd', awaitingChar: false });
+      assert.equal(h.fireEditContextInputHandler(0, 0, 'd'), true);
+      assert.equal(h.getText(), 'second line\nthird line');
+      assert.equal(h.getLastPending(), null);
+      h.view.contentDOM.dispatchEvent(new (domWindow as any).CompositionEvent('compositionend', { bubbles: true }));
+    } finally {
+      h.destroy();
+    }
+  });
+
+  await test('Android Chrome 126+ EditContext: rapid r + char (0ms apart) and r + r work cleanly on contentDOM', () => {
+    const h = createHarness('hello world', true);
+    try {
+      h.view.contentDOM.dispatchEvent(new (domWindow as any).CompositionEvent('compositionstart', { bubbles: true }));
+      assert.equal(h.fireEditContextInputHandler(0, 0, 'r'), true);
+      assert.equal(h.getLastPending()?.awaitingChar, true);
+      assert.equal(h.fireEditContextInputHandler(0, 0, 'Z'), true);
+      assert.equal(h.getText(), 'Zello world');
+      assert.equal(h.getLastPending(), null);
+
+      // Same-char replace r + r 0ms apart while composing
+      assert.equal(h.fireEditContextInputHandler(0, 0, 'r'), true);
+      assert.equal(h.fireEditContextInputHandler(0, 0, 'r'), true);
+      assert.equal(h.getText(), 'rello world');
+      h.view.contentDOM.dispatchEvent(new (domWindow as any).CompositionEvent('compositionend', { bubbles: true }));
+    } finally {
+      h.destroy();
+    }
+  });
+
+  await test('Android Gboard mid-word EditContext replacement ("hello" -> "hdello" -> "hddello" and "hrello" -> "hrxello")', () => {
+    const h = createHarness('hello\nsecond', true);
+    try {
+      // Cursor inside "hello" at 'e' (pos 1)
+      h.view.dispatch({ selection: { anchor: 1, head: 1 } });
+      h.view.contentDOM.dispatchEvent(new (domWindow as any).CompositionEvent('compositionstart', { bubbles: true }));
+      // Gboard replaces whole word "hello" (0..5) with "hrello", then "hrxello"
+      h.fireEditContextInputHandler(0, 5, 'hrello');
+      assert.equal(h.getLastPending()?.sequence, 'r');
+      assert.equal(h.getLastPending()?.awaitingChar, true);
+      h.fireEditContextInputHandler(0, 5, 'hrxello');
+      assert.equal(h.getText(), 'hxllo\nsecond');
+      assert.equal(h.getLastPending(), null);
+      h.view.contentDOM.dispatchEvent(new (domWindow as any).CompositionEvent('compositionend', { bubbles: true }));
+
+      // Now Gboard replaces "hxllo" with "hdxllo" then "hddxllo" -> dd deletes line 1!
+      h.view.contentDOM.dispatchEvent(new (domWindow as any).CompositionEvent('compositionstart', { bubbles: true }));
+      h.fireEditContextInputHandler(0, 5, 'hdxllo');
+      assert.equal(h.getLastPending()?.sequence, 'd');
+      h.fireEditContextInputHandler(0, 5, 'hddxllo');
+      assert.equal(h.getText(), 'second');
+      h.view.contentDOM.dispatchEvent(new (domWindow as any).CompositionEvent('compositionend', { bubbles: true }));
+    } finally {
+      h.destroy();
+    }
+  });
+
+  // --- 7. Dedicated Layer-1 Mobile Normal-Mode Capture <input> ---
+  await test('Layer-1 Mobile Capture Input: rapid Gboard composition dd, dddd, r<char>, r<space>, r<r>, and seamless Insert handoff', () => {
+    const h = createHarness('hello world\nsecond line\nthird line\nfourth line', true);
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+
+    let lastPending: PendingKeyInfo | null = null;
+    let insertHandoffCount = 0;
+
+    const controller = attachMobileNormalCaptureInput(input, {
+      getView: () => h.view,
+      isTouchDevice: () => true,
+      onPendingChange: (info) => {
+        lastPending = info;
+      },
+      onEnteredInsertMode: () => {
+        insertHandoffCount++;
+      },
+    });
+
+    const fireCaptureGboard = (nextVal: string, inputType = 'insertCompositionText') => {
+      const kd = new (domWindow as any).KeyboardEvent('keydown', {
+        key: 'Unidentified',
+        bubbles: true,
+        cancelable: true,
+      });
+      input.dispatchEvent(kd);
+      input.value = nextVal;
+      const ev = new (domWindow as any).InputEvent('input', {
+        bubbles: true,
+        inputType,
+        data: nextVal,
+      });
+      if (ev.inputType !== inputType) {
+        Object.defineProperty(ev, 'inputType', { value: inputType });
+      }
+      input.dispatchEvent(ev);
+    };
+
+    try {
+      // Position cursor inside "hello" at 'e' — capture input has ZERO surrounding text!
+      h.view.dispatch({ selection: { anchor: 1, head: 1 } });
+      input.dispatchEvent(new (domWindow as any).Event('focus'));
+
+      // 1. Replace 'e' with 'E' via Gboard cumulative composition: "r" -> "rE"
+      input.dispatchEvent(new (domWindow as any).CompositionEvent('compositionstart'));
+      fireCaptureGboard('r', 'insertCompositionText');
+      assert.deepEqual(lastPending, { sequence: 'r', awaitingChar: true });
+      fireCaptureGboard('rE', 'insertCompositionText');
+      assert.equal(h.getText(), 'hEllo world\nsecond line\nthird line\nfourth line');
+      assert.equal(lastPending, null);
+      assert.equal(h.cm.state.vim.insertMode, false);
+      input.dispatchEvent(new (domWindow as any).CompositionEvent('compositionend'));
+      assert.equal(input.value, '', 'Capture input must clear cleanly on compositionend');
+
+      // 2. Replace 'E' with Space (non-composing commit)
+      input.dispatchEvent(new (domWindow as any).CompositionEvent('compositionstart'));
+      fireCaptureGboard('r', 'insertCompositionText');
+      input.dispatchEvent(new (domWindow as any).CompositionEvent('compositionend'));
+      fireCaptureGboard(' ', 'insertText');
+      assert.equal(h.getText(), 'h llo world\nsecond line\nthird line\nfourth line');
+
+      // 3. Rapid consecutive dd + dd (0ms apart) in one Gboard composition: "d" -> "dd" -> "ddd" -> "dddd"
+      input.dispatchEvent(new (domWindow as any).CompositionEvent('compositionstart'));
+      fireCaptureGboard('d', 'insertCompositionText');
+      assert.deepEqual(lastPending, { sequence: 'd', awaitingChar: false });
+      fireCaptureGboard('dd', 'insertCompositionText');
+      assert.equal(h.getText(), 'second line\nthird line\nfourth line');
+      assert.equal(lastPending, null);
+
+      fireCaptureGboard('ddd', 'insertCompositionText');
+      assert.deepEqual(lastPending, { sequence: 'd', awaitingChar: false });
+      fireCaptureGboard('dddd', 'insertCompositionText');
+      assert.equal(h.getText(), 'third line\nfourth line');
+      assert.equal(lastPending, null);
+      input.dispatchEvent(new (domWindow as any).CompositionEvent('compositionend'));
+
+      // 4. Typing 'i' in capture input synchronously hands focus over to Insert mode!
+      fireCaptureGboard('i', 'insertText');
+      assert.equal(h.cm.state.vim.insertMode, true);
+      assert.equal(insertHandoffCount, 1);
+      assert.equal(input.value, '');
+
+      // Exit Insert mode and test 'cw' handoff as well
+      feedVimKeySequence(h.view, '<Esc>', { origin: 'user' });
+      assert.equal(h.cm.state.vim.insertMode, false);
+      input.dispatchEvent(new (domWindow as any).CompositionEvent('compositionstart'));
+      fireCaptureGboard('c', 'insertCompositionText');
+      assert.deepEqual(lastPending, { sequence: 'c', awaitingChar: false });
+      fireCaptureGboard('cw', 'insertCompositionText');
+      assert.equal(h.cm.state.vim.insertMode, true);
+      assert.equal(insertHandoffCount, 2);
+      assert.equal(input.value, '');
+    } finally {
+      controller.destroy();
+      input.remove();
       h.destroy();
     }
   });
