@@ -210,6 +210,30 @@ async function idbDelete(key: string): Promise<void> {
   });
 }
 
+async function idbPutBatch(entries: Array<{ key: string; value: any }>, chunkSize = 100): Promise<void> {
+  if (entries.length === 0) return;
+  const db = await openPosixDB();
+  for (let i = 0; i < entries.length; i += chunkSize) {
+    const slice = entries.slice(i, i + chunkSize);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        for (const item of slice) {
+          store.put(item.value, item.key);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch {
+      // Fallback to per-item puts if a single entry fails serialization
+      for (const item of slice) {
+        await idbPut(item.key, item.value).catch(() => {});
+      }
+    }
+  }
+}
+
 async function idbGetAllEntries(): Promise<Array<{ key: string; value: any }>> {
   const db = await openPosixDB();
   return new Promise<Array<{ key: string; value: any }>>((resolve, reject) => {
@@ -345,19 +369,22 @@ function checkIsSystemBlockedDirectoryMount(
   const lowerName = (parentDirName || '').toLowerCase();
   const homePrefix = getDetectedHomePrefix();
 
-  // Chromium blocks mounting the top-level Downloads / Scaricati directory via showDirectoryPicker
+  // Top-level Downloads / Scaricati directories use unrestricted universal folder mount (<input webkitdirectory>)
   if (lowerName === 'scaricati' || lowerName === 'downloads' || lowerName === 'download') {
     if (
-      parentDirPath === `~/${parentDirName}` ||
+      parentDirPath.toLowerCase() === `~/${lowerName}` ||
       (homePrefix && parentDirPath.toLowerCase() === `${homePrefix.toLowerCase()}/${lowerName}`) ||
       /^\/home\/[^/]+\/(scaricati|downloads?)$/i.test(parentDirPath) ||
-      /^\/Users\/[^/]+\/(scaricati|downloads?)$/i.test(parentDirPath)
+      /^\/Users\/[^/]+\/(scaricati|downloads?)$/i.test(parentDirPath) ||
+      /^[A-Za-z]:\/Users\/[^/]+\/(scaricati|downloads?)$/i.test(parentDirPath) ||
+      /^\/storage\/emulated\/0\/(scaricati|downloads?)$/i.test(parentDirPath) ||
+      /^\/sdcard\/(scaricati|downloads?)$/i.test(parentDirPath)
     ) {
       return true;
     }
   }
 
-  // Linux system paths blocked by Chromium's kBlockedPaths
+  // Linux system paths that require universal folder mount
   if (/^\/(etc|usr|bin|sbin|lib|lib64|proc|sys|dev|boot)(\/|$)/i.test(parentDirPath)) {
     return true;
   }
@@ -505,15 +532,14 @@ export function inferMountBasePrefix(
     }
   }
 
-  // If the folder is a known top-level XDG folder in $HOME (like Scaricati, Documenti, Scrivania), infer $HOME/<dirName>
+  // If the folder is a known top-level XDG folder in $HOME (like Scaricati, Documenti, Scrivania), infer $HOME/<dirName> or ~/<dirName>
   const home = getDetectedHomePrefix();
   if (
-    home &&
     /^(scaricati|downloads?|documenti|documents?|scrivania|desktop|immagini|pictures|musica|music|video|videos)$/i.test(
       cleanDirName
     )
   ) {
-    return `${home}/${cleanDirName}`;
+    return home ? `${home}/${cleanDirName}` : `~/${cleanDirName}`;
   }
 
   return '';
@@ -1102,13 +1128,14 @@ export function resolveBestStartInSync(rawTargetPath?: string): any {
 }
 
 /**
- * Synchronously opens the Universal Directory Selector (`<input type="file" webkitdirectory multiple>`)
- * which has NO Chromium block on `$HOME/Scaricati` (`Downloads`) or on folders with lower/read-only permissions,
- * persists all indexed files in IndexedDB, and immediately resolves the requested POSIX file!
+ * Internal helper that selects a folder via `<input type="file" webkitdirectory multiple>`,
+ * indexes all text/code/Markdown/DOCX files with no size limit, persists them to IndexedDB,
+ * and returns both the mount metadata and the resolved target file (if requested & found).
+ * Works with ZERO browser security restrictions on `~/Scaricati` (`~/Downloads`), `$HOME` subfolders, and PWAs.
  */
-export function promptUniversalDirectoryMount(
+export function promptUniversalDirectoryMountWithMeta(
   rawTargetPath?: string
-): Promise<PosixResolvedFile | null> {
+): Promise<{ meta: MountedPosixDirectoryMeta; resolvedFile: PosixResolvedFile | null; mode: 'fallback' }> {
   if (typeof document === 'undefined') {
     return Promise.reject(new Error('DOM non disponibile.'));
   }
@@ -1119,68 +1146,125 @@ export function promptUniversalDirectoryMount(
   }
   const classification = normTarget ? classifyPosixTargetPath(normTarget) : null;
 
-  return new Promise<PosixResolvedFile | null>((resolve, reject) => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.setAttribute('webkitdirectory', '');
-    input.setAttribute('directory', '');
-    input.multiple = true;
-    input.style.display = 'none';
-    let settled = false;
+  return new Promise<{ meta: MountedPosixDirectoryMeta; resolvedFile: PosixResolvedFile | null; mode: 'fallback' }>(
+    (resolve, reject) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.setAttribute('webkitdirectory', '');
+      input.setAttribute('directory', '');
+      input.multiple = true;
+      input.style.display = 'none';
+      let settled = false;
 
-    input.onchange = async () => {
-      settled = true;
-      const files = input.files;
-      if (input.parentNode) input.parentNode.removeChild(input);
-      if (!files || files.length === 0) {
+      const cleanup = () => {
+        if (input.parentNode) input.parentNode.removeChild(input);
+      };
+
+      const rejectAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         const abortErr = new Error('Selezione cartella annullata.');
         (abortErr as any).name = 'AbortError';
         reject(abortErr);
-        return;
-      }
+      };
 
-      try {
-        const updatedCfg = registerFallbackDirectoryFiles(files, undefined, normTarget || undefined);
+      input.addEventListener('cancel', rejectAbort);
 
-        if (!normTarget) {
-          resolve(null);
+      input.onchange = async () => {
+        if (settled) return;
+        settled = true;
+        const files = input.files;
+        cleanup();
+        if (!files || files.length === 0) {
+          const abortErr = new Error('Selezione cartella annullata.');
+          (abortErr as any).name = 'AbortError';
+          reject(abortErr);
           return;
         }
 
-        // Now resolve the requested file from the newly mounted folder!
-        const candidates = computeRelativeCandidates(
-          normTarget,
-          updatedCfg.rootName,
-          updatedCfg.basePrefix,
-          false
-        );
-        if (classification?.filename && !candidates.includes(classification.filename)) {
-          candidates.push(classification.filename);
-        }
+        try {
+          const updatedCfg = registerFallbackDirectoryFiles(files, undefined, normTarget || undefined);
+          const mountId = `fallback_${sanitizeIdFragment(updatedCfg.basePrefix || updatedCfg.rootName)}`;
+          const savedMeta =
+            getMountedDirectoriesMeta().find((m) => m.id === mountId) || {
+              id: mountId,
+              name: updatedCfg.rootName,
+              basePrefix: updatedCfg.basePrefix,
+              mode: 'fallback' as const,
+              indexedFileCount: updatedCfg.indexedFileCount,
+              addedAt: Date.now(),
+            };
 
-        const mountId = `fallback_${sanitizeIdFragment(updatedCfg.basePrefix || updatedCfg.rootName)}`;
-        const dirMap = fallbackMountedDirs.get(mountId) || fallbackDirectoryFiles;
+          if (!normTarget) {
+            resolve({ meta: savedMeta, resolvedFile: null, mode: 'fallback' });
+            return;
+          }
 
-        for (const candidate of candidates) {
-          const candLower = candidate.toLowerCase();
-          for (const [relKey, fileObj] of dirMap.entries()) {
-            if (
-              relKey === candidate ||
-              relKey.toLowerCase() === candLower ||
-              fileObj.name.toLowerCase() === (classification?.filename || '').toLowerCase()
-            ) {
-              const { content, format } = await decodeFileObject(fileObj);
-              activeHandlesByFilename.set(fileObj.name, {
-                handle: null,
-                posixPath: normTarget,
-                relativePath: relKey,
-              });
-              addRecentPosixPath({
-                posixPath: normTarget,
-                resolvedRelativePath: relKey,
-                filename: fileObj.name,
-              });
-              resolve({
+          // Resolve the requested file from the newly mounted folder (exact relative path first, then case-insensitive, then filename)
+          const candidates = computeRelativeCandidates(
+            normTarget,
+            updatedCfg.rootName,
+            updatedCfg.basePrefix,
+            false
+          );
+          if (classification?.filename && !candidates.includes(classification.filename)) {
+            candidates.push(classification.filename);
+          }
+
+          const dirMap = fallbackMountedDirs.get(mountId) || fallbackDirectoryFiles;
+          let matchedEntry: { relKey: string; fileObj: File } | null = null;
+
+          // Pass 1: exact relative path match
+          for (const candidate of candidates) {
+            if (dirMap.has(candidate)) {
+              matchedEntry = { relKey: candidate, fileObj: dirMap.get(candidate)! };
+              break;
+            }
+          }
+
+          // Pass 2: case-insensitive relative path match
+          if (!matchedEntry) {
+            for (const candidate of candidates) {
+              const candLower = candidate.toLowerCase();
+              for (const [relKey, fileObj] of dirMap.entries()) {
+                if (relKey.toLowerCase() === candLower) {
+                  matchedEntry = { relKey, fileObj };
+                  break;
+                }
+              }
+              if (matchedEntry) break;
+            }
+          }
+
+          // Pass 3: bare filename fallback
+          if (!matchedEntry && classification?.filename) {
+            const targetFileLower = classification.filename.toLowerCase();
+            for (const [relKey, fileObj] of dirMap.entries()) {
+              if (fileObj.name.toLowerCase() === targetFileLower) {
+                matchedEntry = { relKey, fileObj };
+                break;
+              }
+            }
+          }
+
+          if (matchedEntry) {
+            const { relKey, fileObj } = matchedEntry;
+            const { content, format } = await decodeFileObject(fileObj);
+            activeHandlesByFilename.set(fileObj.name, {
+              handle: null,
+              posixPath: normTarget,
+              relativePath: relKey,
+            });
+            addRecentPosixPath({
+              posixPath: normTarget,
+              resolvedRelativePath: relKey,
+              filename: fileObj.name,
+            });
+            resolve({
+              meta: savedMeta,
+              mode: 'fallback',
+              resolvedFile: {
                 filename: fileObj.name,
                 content,
                 format,
@@ -1188,49 +1272,75 @@ export function promptUniversalDirectoryMount(
                 relativePath: relKey,
                 canWriteDisk: false,
                 mountedDirName: updatedCfg.rootName,
-              });
-              return;
-            }
+              },
+            });
+            return;
           }
+
+          resolve({ meta: savedMeta, resolvedFile: null, mode: 'fallback' });
+        } catch (err) {
+          reject(err);
         }
+      };
 
-        reject(
-          new Error(
-            `Cartella "${updatedCfg.rootName}" (${updatedCfg.indexedFileCount} file) montata con successo, ma il file "${classification?.filename || normTarget}" non è stato trovato al suo interno.`
-          )
-        );
-      } catch (err) {
-        reject(err);
+      document.body.appendChild(input);
+      try {
+        input.click();
+      } catch (clickErr) {
+        cleanup();
+        if (!settled) {
+          settled = true;
+          reject(clickErr);
+        }
       }
-    };
-
-    document.body.appendChild(input);
-    try {
-      input.click();
-    } catch (clickErr) {
-      if (input.parentNode) input.parentNode.removeChild(input);
-      if (!settled) reject(clickErr);
     }
-  });
+  );
 }
 
 /**
- * Directly mounts a LIVE folder via `window.showDirectoryPicker` (NEVER falls back to `<input webkitdirectory>`
- * which opens Chrome Linux's unusable "Recenti" folder dialog).
- * Throws `{ code: 'IFRAME_BLOCKED' }` if Chromium blocks the picker inside a cross-origin iframe.
+ * Synchronously opens the Universal Directory Selector (`<input type="file" webkitdirectory multiple>`)
+ * which works with ZERO permission restrictions on `$HOME/Scaricati` (`Downloads`),
+ * persists all indexed text/code files in IndexedDB, and immediately resolves the requested POSIX file.
+ */
+export async function promptUniversalDirectoryMount(
+  rawTargetPath?: string
+): Promise<PosixResolvedFile | null> {
+  const normTarget = rawTargetPath ? normalizePosixPath(rawTargetPath) : '';
+  const classification = normTarget ? classifyPosixTargetPath(normTarget) : null;
+  const { meta, resolvedFile } = await promptUniversalDirectoryMountWithMeta(rawTargetPath);
+  if (!normTarget) return null;
+  if (resolvedFile) return resolvedFile;
+  throw new Error(
+    `Cartella "${meta.name}" (${meta.indexedFileCount ?? 0} file) autorizzata, ma il file "${classification?.filename || normTarget}" non è presente al suo interno.`
+  );
+}
+
+/**
+ * Authorizes and mounts the best directory mechanism for a POSIX path in a single user gesture:
+ * - For `~/Scaricati` (`~/Downloads`) or system directories: uses `<input type="file" webkitdirectory>` immediately on Tick 0 (zero permission errors!).
+ * - For standard subfolders (e.g. `~/Documenti`, `~/Progetti`): uses `showDirectoryPicker` for Live `:w` access, and never misdiagnoses a folder SecurityError as an iframe error.
  */
 export async function mountLiveDirectoryForPath(
-  rawTargetPath?: string
-): Promise<{ meta: MountedPosixDirectoryMeta; resolvedFile: PosixResolvedFile | null }> {
+  rawTargetPath?: string,
+  options?: { preferUniversal?: boolean }
+): Promise<{ meta: MountedPosixDirectoryMeta; resolvedFile: PosixResolvedFile | null; mode: 'fs_api' | 'fallback' }> {
   const normTarget = rawTargetPath ? normalizePosixPath(rawTargetPath) : '';
   if (normTarget) {
     detectAndSaveHomePrefix(normTarget);
   }
+  const classification = normTarget ? classifyPosixTargetPath(normTarget) : null;
   const win = typeof window !== 'undefined' ? (window as any) : null;
-  if (!win || typeof win.showDirectoryPicker !== 'function') {
-    const err = new Error('Il browser non supporta showDirectoryPicker per il montaggio live.');
-    (err as any).code = 'PICKER_UNSUPPORTED';
-    throw err;
+  const inIframe = isRunningInCrossOriginIframe();
+
+  const shouldUseUniversal =
+    Boolean(options?.preferUniversal) ||
+    inIframe ||
+    !win ||
+    typeof win.showDirectoryPicker !== 'function' ||
+    Boolean(classification && !classification.isDirectHomeRootFile && classification.isSystemBlockedDirectoryMount);
+
+  if (shouldUseUniversal) {
+    return await promptUniversalDirectoryMountWithMeta(normTarget || undefined);
   }
 
   const startIn = resolveBestStartInSync(normTarget || getDetectedHomePrefix() || '~');
@@ -1250,15 +1360,19 @@ export async function mountLiveDirectoryForPath(
         startIn: 'documents',
       });
     } else if (
-      err?.name === 'SecurityError' ||
-      String(err?.message || '').toLowerCase().includes('cross origin') ||
-      isRunningInCrossOriginIframe()
+      isRunningInCrossOriginIframe() ||
+      String(err?.message || '').toLowerCase().includes('cross origin')
     ) {
-      const iframeErr = new Error(
-        'Chrome blocca l\'accesso live alle cartelle dentro un iframe embedded. Apri LiViA in una scheda autonoma.'
+      // Truly inside a cross-origin iframe: fall back directly to universal folder mount
+      return await promptUniversalDirectoryMountWithMeta(normTarget || undefined);
+    } else if (err?.name === 'SecurityError' || err?.name === 'NotAllowedError') {
+      // Folder rejected by showDirectoryPicker (e.g. Scaricati/Downloads/system folder):
+      // Signal caller or immediately open universal folder mount without any iframe false-positive!
+      const fallbackErr = new Error(
+        'Usa la selezione cartella universale per autorizzare questa cartella.'
       );
-      (iframeErr as any).code = 'IFRAME_BLOCKED';
-      throw iframeErr;
+      (fallbackErr as any).code = 'USE_UNIVERSAL_MOUNT';
+      throw fallbackErr;
     } else {
       throw err;
     }
@@ -1274,10 +1388,10 @@ export async function mountLiveDirectoryForPath(
   const meta = await addMountedDirectoryHandle(dirHandle, undefined, normTarget || undefined);
 
   if (!normTarget) {
-    return { meta, resolvedFile: null };
+    return { meta, resolvedFile: null, mode: 'fs_api' };
   }
 
-  const classification = classifyPosixTargetPath(normTarget);
+  const resolvedClass = classification || classifyPosixTargetPath(normTarget);
   const eqPaths = getEquivalentHomePaths(normTarget);
   const candidates = computeRelativeCandidates(
     normTarget,
@@ -1285,8 +1399,8 @@ export async function mountLiveDirectoryForPath(
     meta.basePrefix,
     false
   );
-  if (classification.filename && !candidates.includes(classification.filename)) {
-    candidates.push(classification.filename);
+  if (resolvedClass.filename && !candidates.includes(resolvedClass.filename)) {
+    candidates.push(resolvedClass.filename);
   }
 
   for (const candidate of candidates) {
@@ -1310,6 +1424,7 @@ export async function mountLiveDirectoryForPath(
       });
       return {
         meta,
+        mode: 'fs_api',
         resolvedFile: {
           filename: file.name,
           content,
@@ -1323,7 +1438,7 @@ export async function mountLiveDirectoryForPath(
     }
   }
 
-  return { meta, resolvedFile: null };
+  return { meta, resolvedFile: null, mode: 'fs_api' };
 }
 
 export async function promptAndMountDirectoryForPosixFile(
@@ -1542,10 +1657,24 @@ export async function promptAndBindSinglePosixFile(
       input.style.display = 'none';
       let settled = false;
 
+      const cleanup = () => {
+        if (input.parentNode) input.parentNode.removeChild(input);
+      };
+
+      input.addEventListener('cancel', () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const abortErr = new Error('Selezione file annullata.');
+        (abortErr as any).name = 'AbortError';
+        reject(abortErr);
+      });
+
       input.onchange = async () => {
+        if (settled) return;
         settled = true;
         const files = input.files ? Array.from(input.files) : [];
-        if (input.parentNode) input.parentNode.removeChild(input);
+        cleanup();
         if (files.length === 0) {
           const abortErr = new Error('Selezione file annullata.');
           (abortErr as any).name = 'AbortError';
@@ -1626,8 +1755,11 @@ export async function promptAndBindSinglePosixFile(
       try {
         input.click();
       } catch (clickErr) {
-        if (input.parentNode) input.parentNode.removeChild(input);
-        if (!settled) reject(clickErr);
+        cleanup();
+        if (!settled) {
+          settled = true;
+          reject(clickErr);
+        }
       }
     });
   }
@@ -1786,29 +1918,42 @@ export function registerFallbackDirectoryFiles(
   const basePrefix = inferMountBasePrefix(rootName, customBasePrefix, targetPosixPath);
 
   const mountId = `fallback_${sanitizeIdFragment(basePrefix || rootName)}`;
+
+  const previousMounts = getMountedDirectoriesMeta();
+  const supersededMounts = previousMounts.filter(
+    (m) =>
+      m.id !== mountId &&
+      folderNamesMatch(m.name, rootName) &&
+      (!m.basePrefix || !basePrefix || m.basePrefix.toLowerCase() === basePrefix.toLowerCase())
+  );
+  for (const old of supersededMounts) {
+    fallbackMountedDirs.delete(old.id);
+    fallbackMountedIndexes.delete(old.id);
+  }
+
   fallbackMountedDirs.set(mountId, dirMap);
   fallbackMountedIndexes.set(mountId, indexKeys);
 
-  // Store lightweight string[] index + per-file lazy IDB records (never a single monolithic blob array!)
+  // Persist lightweight string[] index + per-file lazy IDB records using fast batched transactions
   (async () => {
     try {
       await idbDelete(`${FALLBACK_DIR_PREFIX}${mountId}`).catch(() => {});
-      await idbPut(`${FALLBACK_DIR_INDEX_PREFIX}${mountId}`, indexKeys);
+      const batchEntries: Array<{ key: string; value: any }> = [
+        { key: `${FALLBACK_DIR_INDEX_PREFIX}${mountId}`, value: indexKeys },
+      ];
       for (const [innerRel, f] of dirMap.entries()) {
-        await idbPut(`${FALLBACK_DIR_FILE_PREFIX}${mountId}:${innerRel}`, f).catch(() => {});
+        batchEntries.push({ key: `${FALLBACK_DIR_FILE_PREFIX}${mountId}:${innerRel}`, value: f });
       }
+      await idbPutBatch(batchEntries, 100);
     } catch {
       // ignore storage errors
     }
   })();
 
-  const existingMounts = getMountedDirectoriesMeta().filter(
+  const existingMounts = previousMounts.filter(
     (m) =>
       m.id !== mountId &&
-      !(
-        m.name.toLowerCase() === rootName.toLowerCase() &&
-        (!m.basePrefix || !basePrefix || m.basePrefix.toLowerCase() === basePrefix.toLowerCase())
-      )
+      !supersededMounts.some((old) => old.id === m.id)
   );
   saveMountedDirectoriesMeta([
     {
@@ -2785,6 +2930,51 @@ export async function writePosixFile(
         filename: resolvedFilename,
       };
     }
+  }
+
+  // Keep fallback mounted directory / bound single-file caches in sync after :w
+  // so subsequent :e <same-path> opens the saved content instead of a stale snapshot.
+  try {
+    const updatedBlob = resolvedFilename.toLowerCase().endsWith('.docx')
+      ? await createDocxBlob(content)
+      : new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const updatedFile = new File([updatedBlob], resolvedFilename, {
+      type: updatedBlob.type,
+      lastModified: Date.now(),
+    });
+
+    const eqPaths = getEquivalentHomePaths(resolvedPosixPath);
+    for (const p of eqPaths) {
+      if (fallbackSingleFilesByPath.has(p)) {
+        fallbackSingleFilesByPath.set(p, updatedFile);
+        await idbPut(`${FALLBACK_FILE_PREFIX}${p}`, updatedFile).catch(() => {});
+      }
+    }
+
+    const mounts = getMountedDirectoriesMeta();
+    for (const m of mounts) {
+      if (m.mode !== 'fallback') continue;
+      const candidates = computeRelativeCandidates(resolvedPosixPath, m.name, m.basePrefix, true);
+      if (candidates.length === 0) continue;
+      const relKey = candidates[0];
+      let dirMap = fallbackMountedDirs.get(m.id);
+      if (!dirMap) {
+        dirMap = new Map<string, File>();
+        fallbackMountedDirs.set(m.id, dirMap);
+      }
+      dirMap.set(relKey, updatedFile);
+      fallbackDirectoryFiles.set(relKey, updatedFile);
+      const existingIdx = fallbackMountedIndexes.get(m.id) || [];
+      if (!existingIdx.includes(relKey)) {
+        const nextIdx = [...existingIdx, relKey];
+        fallbackMountedIndexes.set(m.id, nextIdx);
+        await idbPut(`${FALLBACK_DIR_INDEX_PREFIX}${m.id}`, nextIdx).catch(() => {});
+      }
+      await idbPut(`${FALLBACK_DIR_FILE_PREFIX}${m.id}:${relKey}`, updatedFile).catch(() => {});
+      break;
+    }
+  } catch {
+    // ignore fallback cache sync errors
   }
 
   return {

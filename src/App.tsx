@@ -220,8 +220,8 @@ import {
   reauthorizeMountedDirectory,
   mountLiveDirectoryForPath,
   promptAndBindSinglePosixFile,
-  isRunningInCrossOriginIframe,
   classifyPosixTargetPath,
+  PosixResolvedFile,
 } from './utils/posixFileSystem';
 import { MarkdownPreview } from './components/MarkdownPreview';
 import { TableOfContents } from './components/TableOfContents';
@@ -257,7 +257,7 @@ export default function App() {
   const [pendingPosixBar, setPendingPosixBar] = useState<{
     path: string;
     action: PosixActionType;
-    kind: 'reauth' | 'mount' | 'stale_snapshot' | 'iframe_blocked';
+    kind: 'reauth' | 'mount' | 'universal_mount' | 'stale_snapshot';
     mountId?: string;
     mountName?: string;
   } | null>(null);
@@ -1540,6 +1540,58 @@ export default function App() {
     }
   };
 
+  const applyResolvedPosixFile = async (resolved: PosixResolvedFile, action: PosixActionType) => {
+    if (action === 'open') {
+      setFileHistory(prev => [...prev, filename]);
+      setVirtualFiles(prev => {
+        const updatedCurr = prev.map(f =>
+          f.name.toLowerCase() === filename.toLowerCase() ? { ...f, content } : f
+        );
+        const exists = updatedCurr.some(f => f.name.toLowerCase() === resolved.filename.toLowerCase());
+        if (exists) {
+          return updatedCurr.map(f =>
+            f.name.toLowerCase() === resolved.filename.toLowerCase()
+              ? { ...f, content: resolved.content, format: resolved.format }
+              : f
+          );
+        }
+        return [...updatedCurr, { name: resolved.filename, format: resolved.format, content: resolved.content }];
+      });
+      setContent(resolved.content);
+      setFilename(resolved.filename);
+      setFormat(resolved.format);
+      setActivePosixPath(resolved.posixPath);
+      setActiveDriveFileId(null);
+      setFileSessionId(prev => prev + 1);
+      showToast(
+        lang === 'it'
+          ? resolved.mountedDirName
+            ? `Aperto "${resolved.filename}" (${resolved.posixPath}) — cartella "${resolved.mountedDirName}" attiva.`
+            : `Aperto "${resolved.filename}" (${resolved.posixPath}).`
+          : resolved.mountedDirName
+          ? `Opened "${resolved.filename}" (${resolved.posixPath}) — folder "${resolved.mountedDirName}" active.`
+          : `Opened "${resolved.filename}" (${resolved.posixPath}).`,
+        'success'
+      );
+    } else if (action === 'read') {
+      window.dispatchEvent(new CustomEvent('livia-insert-below-cursor', { detail: { text: resolved.content } }));
+      showToast(
+        lang === 'it'
+          ? `Inserito contenuto di "${resolved.filename}" (${resolved.posixPath}) al cursore.`
+          : `Inserted content of "${resolved.filename}" (${resolved.posixPath}) at cursor.`,
+        'success'
+      );
+    } else if (action === 'tear') {
+      await copyToClipboard(resolved.content);
+      showToast(
+        lang === 'it'
+          ? `Contenuto di "${resolved.filename}" (${resolved.posixPath}) copiato negli appunti.`
+          : `Content of "${resolved.filename}" (${resolved.posixPath}) copied to clipboard.`,
+        'success'
+      );
+    }
+  };
+
   const handleExecutePosixAction = async (posixPathOrDriveRef: string, action: PosixActionType) => {
     if (isDriveReferenceLike(posixPathOrDriveRef)) {
       const resolved = await resolveAndReadDriveReference(posixPathOrDriveRef, driveToken);
@@ -1592,55 +1644,7 @@ export default function App() {
     }
 
     const resolved = await resolveAndReadPosixFile(posixPathOrDriveRef);
-    if (action === 'open') {
-      setFileHistory(prev => [...prev, filename]);
-      setVirtualFiles(prev => {
-        const updatedCurr = prev.map(f =>
-          f.name.toLowerCase() === filename.toLowerCase() ? { ...f, content } : f
-        );
-        const exists = updatedCurr.some(f => f.name.toLowerCase() === resolved.filename.toLowerCase());
-        if (exists) {
-          return updatedCurr.map(f =>
-            f.name.toLowerCase() === resolved.filename.toLowerCase()
-              ? { ...f, content: resolved.content, format: resolved.format }
-              : f
-          );
-        }
-        return [...updatedCurr, { name: resolved.filename, format: resolved.format, content: resolved.content }];
-      });
-      setContent(resolved.content);
-      setFilename(resolved.filename);
-      setFormat(resolved.format);
-      setActivePosixPath(resolved.posixPath);
-      setActiveDriveFileId(null);
-      setFileSessionId(prev => prev + 1);
-      showToast(
-        lang === 'it'
-          ? resolved.mountedDirName
-            ? `Aperto "${resolved.filename}" (${resolved.posixPath}) — cartella madre "${resolved.mountedDirName}" attiva.`
-            : `Aperto "${resolved.filename}" da percorso POSIX (${resolved.posixPath}).`
-          : resolved.mountedDirName
-          ? `Opened "${resolved.filename}" (${resolved.posixPath}) — parent folder "${resolved.mountedDirName}" active.`
-          : `Opened "${resolved.filename}" from POSIX path (${resolved.posixPath}).`,
-        'success'
-      );
-    } else if (action === 'read') {
-      window.dispatchEvent(new CustomEvent('livia-insert-below-cursor', { detail: { text: resolved.content } }));
-      showToast(
-        lang === 'it'
-          ? `Inserito contenuto di "${resolved.filename}" (${resolved.posixPath}) al cursore.`
-          : `Inserted content of "${resolved.filename}" (${resolved.posixPath}) at cursor.`,
-        'success'
-      );
-    } else if (action === 'tear') {
-      await copyToClipboard(resolved.content);
-      showToast(
-        lang === 'it'
-          ? `Contenuto di "${resolved.filename}" (${resolved.posixPath}) copiato negli appunti.`
-          : `Content of "${resolved.filename}" (${resolved.posixPath}) copied to clipboard.`,
-        'success'
-      );
-    }
+    await applyResolvedPosixFile(resolved, action);
   };
 
   // Export to Microsoft Word (.docx) helper
@@ -1868,147 +1872,161 @@ export default function App() {
             </div>
           </div>
 
-          {/* Slim 1-line inline POSIX bar for :e / :r / :tear (NO giant modal, NO Recenti!) */}
-          {pendingPosixBar && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/40 border-b border-emerald-200 dark:border-emerald-800/60 text-xs shrink-0">
-              <div className="flex items-center gap-2 min-w-0 text-emerald-950 dark:text-emerald-100">
-                <Terminal size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span className="truncate font-mono text-[11px]">
-                  {pendingPosixBar.kind === 'reauth'
-                    ? lang === 'it'
-                      ? `Cartella "${pendingPosixBar.mountName}" già montata — conferma l'accesso per aprire ${pendingPosixBar.path}`
-                      : `Folder "${pendingPosixBar.mountName}" already mounted — confirm access to open ${pendingPosixBar.path}`
-                    : pendingPosixBar.kind === 'iframe_blocked'
-                    ? lang === 'it'
-                      ? `In questa vista embedded Chrome blocca l'accesso live a ${pendingPosixBar.path}. Apri in scheda autonoma per usare :e live.`
-                      : `Chrome blocks live folder access to ${pendingPosixBar.path} inside an embedded frame. Open in a standalone tab for live :e.`
-                    : pendingPosixBar.kind === 'stale_snapshot'
-                    ? lang === 'it'
-                      ? `"${pendingPosixBar.mountName}" era uno snapshot statico senza ${pendingPosixBar.path}. Autorizza la cartella Live per aprire tutti i file.`
-                      : `"${pendingPosixBar.mountName}" was a static snapshot missing ${pendingPosixBar.path}. Authorize it Live to access all files.`
-                    : lang === 'it'
-                    ? `Autorizza la cartella "${pendingPosixBar.mountName || classifyPosixTargetPath(pendingPosixBar.path).parentDirName}" una volta per aprire ${pendingPosixBar.path} con :e`
-                    : `Authorize folder "${pendingPosixBar.mountName || classifyPosixTargetPath(pendingPosixBar.path).parentDirName}" once to open ${pendingPosixBar.path} with :e`}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {pendingPosixBar.kind === 'reauth' && pendingPosixBar.mountId && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const target = pendingPosixBar;
-                      const ok = await reauthorizeMountedDirectory(target.mountId!);
-                      if (ok) {
-                        setPendingPosixBar(null);
-                        try {
-                          await handleExecutePosixAction(target.path, target.action);
-                        } catch (e: any) {
-                          showToast(e?.message || (lang === 'it' ? `File non trovato: ${target.path}` : `File not found: ${target.path}`), 'error');
-                        }
-                      } else {
-                        showToast(lang === 'it' ? 'Permesso non concesso dal browser.' : 'Permission not granted by browser.', 'error');
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer transition-colors"
-                  >
-                    {lang === 'it' ? `Consenti "${pendingPosixBar.mountName}" e apri` : `Allow "${pendingPosixBar.mountName}" & open`}
-                  </button>
-                )}
-
-                {(pendingPosixBar.kind === 'mount' || pendingPosixBar.kind === 'stale_snapshot') && (
-                  <>
+          {/* Slim 1-line inline POSIX bar for :e / :r / :tear */}
+          {pendingPosixBar && (() => {
+            const targetClass = classifyPosixTargetPath(pendingPosixBar.path);
+            const folderLabel = pendingPosixBar.mountName || targetClass.parentDirName;
+            const isDirectHome = targetClass.isDirectHomeRootFile;
+            const preferUniversal =
+              pendingPosixBar.kind === 'universal_mount' ||
+              (!isDirectHome && targetClass.isSystemBlockedDirectoryMount);
+            const cmdLabel = pendingPosixBar.action === 'open' ? ':e' : pendingPosixBar.action === 'read' ? ':r' : ':tear';
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/40 border-b border-emerald-200 dark:border-emerald-800/60 text-xs shrink-0">
+                <div className="flex items-center gap-2 min-w-0 text-emerald-950 dark:text-emerald-100">
+                  <Terminal size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="truncate font-mono text-[11px]">
+                    {pendingPosixBar.kind === 'reauth'
+                      ? lang === 'it'
+                        ? `Cartella "${folderLabel}" già autorizzata — conferma l'accesso per aprire ${pendingPosixBar.path}`
+                        : `Folder "${folderLabel}" already authorized — confirm access to open ${pendingPosixBar.path}`
+                      : pendingPosixBar.kind === 'stale_snapshot'
+                      ? lang === 'it'
+                        ? `"${folderLabel}" non contiene ancora ${targetClass.filename} — aggiorna la cartella o scegli il file.`
+                        : `"${folderLabel}" does not include ${targetClass.filename} yet — refresh the folder or pick the file.`
+                      : isDirectHome
+                      ? lang === 'it'
+                        ? `Seleziona ${targetClass.filename} in $HOME per aprirlo con ${cmdLabel}`
+                        : `Select ${targetClass.filename} in $HOME to open with ${cmdLabel}`
+                      : lang === 'it'
+                      ? `Autorizza "${folderLabel}" una volta per aprire ${pendingPosixBar.path} e tutti i suoi file con ${cmdLabel}`
+                      : `Authorize "${folderLabel}" once to open ${pendingPosixBar.path} and all its files with ${cmdLabel}`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {pendingPosixBar.kind === 'reauth' && pendingPosixBar.mountId && (
                     <button
                       type="button"
                       onClick={async () => {
                         const target = pendingPosixBar;
-                        try {
-                          const { meta, resolvedFile } = await mountLiveDirectoryForPath(target.path);
+                        const ok = await reauthorizeMountedDirectory(target.mountId!);
+                        if (ok) {
                           setPendingPosixBar(null);
-                          if (resolvedFile) {
+                          try {
                             await handleExecutePosixAction(target.path, target.action);
-                          } else {
-                            showToast(
-                              lang === 'it'
-                                ? `Cartella "${meta.name}" montata Live, ma "${target.path}" non esiste al suo interno.`
-                                : `Folder "${meta.name}" mounted Live, but "${target.path}" was not found inside it.`,
-                              'error'
-                            );
+                          } catch (e: any) {
+                            showToast(e?.message || (lang === 'it' ? `File non trovato: ${target.path}` : `File not found: ${target.path}`), 'error');
                           }
-                        } catch (err: any) {
-                          if (err?.name === 'AbortError') return;
-                          if (err?.code === 'IFRAME_BLOCKED') {
-                            setPendingPosixBar({ ...target, kind: 'iframe_blocked' });
-                          } else {
-                            showToast(err?.message || (lang === 'it' ? 'Impossibile montare la cartella.' : 'Could not mount folder.'), 'error');
-                          }
+                        } else {
+                          showToast(lang === 'it' ? 'Permesso non concesso dal browser.' : 'Permission not granted by browser.', 'error');
                         }
                       }}
                       className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer transition-colors"
                     >
-                      {lang === 'it'
-                        ? `Autorizza "${pendingPosixBar.mountName || classifyPosixTargetPath(pendingPosixBar.path).parentDirName}" (Live)`
-                        : `Authorize "${pendingPosixBar.mountName || classifyPosixTargetPath(pendingPosixBar.path).parentDirName}" (Live)`}
+                      {lang === 'it' ? `Consenti "${folderLabel}" e apri` : `Allow "${folderLabel}" & open`}
                     </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const target = pendingPosixBar;
-                        try {
-                          const bound = await promptAndBindSinglePosixFile(target.path, { multiple: false });
-                          setPendingPosixBar(null);
-                          await handleExecutePosixAction(bound.posixPath, target.action);
-                        } catch (err: any) {
-                          if (err?.name === 'AbortError') return;
-                          showToast(err?.message || (lang === 'it' ? 'Selezione file annullata.' : 'File selection cancelled.'), 'info');
-                        }
-                      }}
-                      className="px-2 py-1 rounded bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 text-[11px] font-medium cursor-pointer transition-colors"
-                    >
-                      {lang === 'it' ? 'Scegli file' : 'Pick file'}
-                    </button>
-                  </>
-                )}
+                  )}
 
-                {pendingPosixBar.kind === 'iframe_blocked' && (
-                  <>
-                    <a
-                      href={typeof window !== 'undefined' ? window.location.href : '#'}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold transition-colors"
-                    >
-                      {lang === 'it' ? 'Apri in scheda autonoma ↗' : 'Open standalone tab ↗'}
-                    </a>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const target = pendingPosixBar;
-                        try {
-                          const bound = await promptAndBindSinglePosixFile(target.path, { multiple: false });
-                          setPendingPosixBar(null);
-                          await handleExecutePosixAction(bound.posixPath, target.action);
-                        } catch (err: any) {
-                          if (err?.name === 'AbortError') return;
-                        }
-                      }}
-                      className="px-2 py-1 rounded bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 text-[11px] font-medium cursor-pointer transition-colors"
-                    >
-                      {lang === 'it' ? 'Importa file' : 'Import file'}
-                    </button>
-                  </>
-                )}
+                  {(pendingPosixBar.kind === 'mount' || pendingPosixBar.kind === 'universal_mount' || pendingPosixBar.kind === 'stale_snapshot') && (
+                    <>
+                      {isDirectHome ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const target = pendingPosixBar;
+                            try {
+                              const bound = await promptAndBindSinglePosixFile(target.path, { multiple: true });
+                              setPendingPosixBar(null);
+                              await applyResolvedPosixFile(bound, target.action);
+                            } catch (err: any) {
+                              if (err?.name === 'AbortError') return;
+                              showToast(err?.message || (lang === 'it' ? 'Selezione file annullata.' : 'File selection cancelled.'), 'info');
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer transition-colors"
+                        >
+                          {lang === 'it' ? `Seleziona ${targetClass.filename}` : `Select ${targetClass.filename}`}
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const target = pendingPosixBar;
+                              try {
+                                const { meta, resolvedFile } = await mountLiveDirectoryForPath(target.path, {
+                                  preferUniversal,
+                                });
+                                setPendingPosixBar(null);
+                                if (resolvedFile) {
+                                  await applyResolvedPosixFile(resolvedFile, target.action);
+                                } else {
+                                  showToast(
+                                    lang === 'it'
+                                      ? `Cartella "${meta.name}" autorizzata${meta.indexedFileCount !== undefined ? ` (${meta.indexedFileCount} file)` : ''}, ma "${targetClass.filename}" non è presente al suo interno.`
+                                      : `Folder "${meta.name}" authorized${meta.indexedFileCount !== undefined ? ` (${meta.indexedFileCount} files)` : ''}, but "${targetClass.filename}" was not found inside it.`,
+                                    'info'
+                                  );
+                                }
+                              } catch (err: any) {
+                                if (err?.name === 'AbortError') return;
+                                if (err?.code === 'USE_UNIVERSAL_MOUNT') {
+                                  setPendingPosixBar({ ...target, kind: 'universal_mount' });
+                                  showToast(
+                                    lang === 'it'
+                                      ? `Clicca su "Autorizza ${folderLabel}" per selezionare la cartella senza restrizioni.`
+                                      : `Click "Authorize ${folderLabel}" to select the folder without restrictions.`,
+                                    'info'
+                                  );
+                                } else {
+                                  showToast(err?.message || (lang === 'it' ? 'Impossibile autorizzare la cartella.' : 'Could not authorize folder.'), 'error');
+                                }
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer transition-colors"
+                          >
+                            {pendingPosixBar.kind === 'stale_snapshot'
+                              ? lang === 'it'
+                                ? `Aggiorna "${folderLabel}"`
+                                : `Refresh "${folderLabel}"`
+                              : lang === 'it'
+                              ? `Autorizza "${folderLabel}"`
+                              : `Authorize "${folderLabel}"`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const target = pendingPosixBar;
+                              try {
+                                const bound = await promptAndBindSinglePosixFile(target.path, { multiple: true });
+                                setPendingPosixBar(null);
+                                await applyResolvedPosixFile(bound, target.action);
+                              } catch (err: any) {
+                                if (err?.name === 'AbortError') return;
+                                showToast(err?.message || (lang === 'it' ? 'Selezione file annullata.' : 'File selection cancelled.'), 'info');
+                              }
+                            }}
+                            className="px-2 py-1 rounded bg-zinc-200 dark:bg-zinc-800 hover:bg-zinc-300 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 text-[11px] font-medium cursor-pointer transition-colors"
+                          >
+                            {lang === 'it' ? 'Apri file' : 'Pick file'}
+                          </button>
+                        </>
+                      )}
+                    </>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={() => setPendingPosixBar(null)}
-                  className="p-1 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer"
-                  title={lang === 'it' ? 'Chiudi' : 'Dismiss'}
-                >
-                  <X size={13} />
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingPosixBar(null)}
+                    className="p-1 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer"
+                    title={lang === 'it' ? 'Chiudi' : 'Dismiss'}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
                     <VimEditor
             editorHandleRef={vimEditorHandleRef}
@@ -2161,7 +2179,7 @@ export default function App() {
                   setPendingPosixBar({
                     path: cleanName,
                     action: 'read',
-                    kind: isRunningInCrossOriginIframe() ? 'iframe_blocked' : 'stale_snapshot',
+                    kind: 'stale_snapshot',
                     mountId: err.mountId,
                     mountName: err.mountName,
                   });
@@ -2171,7 +2189,7 @@ export default function App() {
                   setPendingPosixBar({
                     path: cleanName,
                     action: 'read',
-                    kind: isRunningInCrossOriginIframe() ? 'iframe_blocked' : 'mount',
+                    kind: 'mount',
                     mountName: classifyPosixTargetPath(cleanName).parentDirName,
                   });
                   return null;
@@ -2251,7 +2269,7 @@ export default function App() {
                     setPendingPosixBar({
                       path: cleanTarget,
                       action: 'tear',
-                      kind: isRunningInCrossOriginIframe() ? 'iframe_blocked' : 'stale_snapshot',
+                      kind: 'stale_snapshot',
                       mountId: err.mountId,
                       mountName: err.mountName,
                     });
@@ -2259,7 +2277,7 @@ export default function App() {
                     setPendingPosixBar({
                       path: cleanTarget,
                       action: 'tear',
-                      kind: isRunningInCrossOriginIframe() ? 'iframe_blocked' : 'mount',
+                      kind: 'mount',
                       mountName: classifyPosixTargetPath(cleanTarget).parentDirName,
                     });
                   }
@@ -2406,7 +2424,7 @@ export default function App() {
                     setPendingPosixBar({
                       path: cleanTarget,
                       action: 'open',
-                      kind: isRunningInCrossOriginIframe() ? 'iframe_blocked' : 'stale_snapshot',
+                      kind: 'stale_snapshot',
                       mountId: err.mountId,
                       mountName: err.mountName,
                     });
@@ -2417,7 +2435,7 @@ export default function App() {
                       setPendingPosixBar({
                         path: cleanTarget,
                         action: 'open',
-                        kind: isRunningInCrossOriginIframe() ? 'iframe_blocked' : 'mount',
+                        kind: 'mount',
                         mountName: classifyPosixTargetPath(cleanTarget).parentDirName,
                       });
                       return { found: false, name: baseName };

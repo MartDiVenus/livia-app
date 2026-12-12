@@ -151,8 +151,8 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
               type: 'info',
               text:
                 lang === 'it'
-                  ? `La cartella "${cov.coveredByMount.name}" è attualmente montata come snapshot statico e non include questo file. Clicca qui sotto per montarla in modalità Live (o aggiornare lo snapshot) e accedere subito a tutti i file presenti.`
-                  : `Folder "${cov.coveredByMount.name}" is currently mounted as a static snapshot and does not include this file. Click below to mount it Live (or refresh the snapshot) to access all existing and new files.`,
+                  ? `La cartella "${cov.coveredByMount.name}" è già autorizzata ma non include ancora questo file. Clicca "Aggiorna ${cov.coveredByMount.name}" o "Apri file singolo" qui sotto.`
+                  : `Folder "${cov.coveredByMount.name}" is already authorized but does not include this file yet. Click "Refresh ${cov.coveredByMount.name}" or "Open single file" below.`,
             });
           }
         }
@@ -223,85 +223,79 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
     const win = window as any;
     const targetForInference = !isDriveInput && posixInput.trim() ? posixInput.trim() : undefined;
 
-    // 1. For $HOME/Scaricati (Downloads), Chromium blocks showDirectoryPicker.
-    // Use showOpenFilePicker({ startIn: 'downloads', multiple: true }) when available.
-    if (
-      !isRunningInCrossOriginIframe() &&
-      coverageInfo &&
-      !coverageInfo.classification.isDirectHomeRootFile &&
-      coverageInfo.classification.isSystemBlockedDirectoryMount &&
-      typeof win.showOpenFilePicker === 'function'
-    ) {
+    const isDirectDownloadsFolderPath = Boolean(
+      targetForInference && /(?:^|\/)(scaricati|downloads?)\/?$/i.test(targetForInference.trim())
+    );
+
+    // 1. If the user explicitly typed ~/Scaricati (or ~/Downloads) itself, authorize that folder immediately
+    if (isDirectDownloadsFolderPath) {
+      fallbackDirInputRef.current?.click();
+      return;
+    }
+
+    // 2. Direct $HOME root file (e.g. ~/nota.md): use multi-file selector directly in $HOME
+    if (coverageInfo && coverageInfo.classification.isDirectHomeRootFile) {
       await handleBindMultipleHomeFiles();
       return;
     }
 
-    if (typeof win.showDirectoryPicker === 'function') {
+    // 3. For $HOME/Scaricati ($HOME/Downloads), system directories, or environments without showDirectoryPicker:
+    //    Trigger unrestricted folder selection (<input webkitdirectory>) synchronously on Tick 0 — ZERO permission blocks!
+    if (
+      isRunningInCrossOriginIframe() ||
+      typeof win.showDirectoryPicker !== 'function' ||
+      (coverageInfo && coverageInfo.classification.isSystemBlockedDirectoryMount)
+    ) {
+      fallbackDirInputRef.current?.click();
+      return;
+    }
+
+    try {
+      const startIn = resolveBestStartInSync(targetForInference || detectedHome || '~');
+      let dirHandle: any = null;
       try {
-        const startIn = resolveBestStartInSync(targetForInference || detectedHome || '~');
-        let dirHandle: any = null;
-        try {
+        dirHandle = await win.showDirectoryPicker({
+          mode: 'read',
+          startIn,
+        });
+      } catch (innerErr: any) {
+        if (innerErr?.name === 'AbortError') return;
+        if (innerErr instanceof TypeError) {
           dirHandle = await win.showDirectoryPicker({
             mode: 'read',
-            startIn,
+            startIn: 'documents',
           });
-        } catch (innerErr: any) {
-          if (innerErr?.name === 'AbortError') return;
-          if (innerErr instanceof TypeError) {
-            dirHandle = await win.showDirectoryPicker({
-              mode: 'read',
-              startIn: 'documents',
-            });
-          } else {
-            throw innerErr;
-          }
+        } else {
+          throw innerErr;
         }
-
-        if (!dirHandle) return;
-
-        const meta = await addMountedDirectoryHandle(dirHandle, undefined, targetForInference);
-        refreshMetadataState();
-        setHasFsHandle(true);
-        setStatusMessage({
-          type: 'success',
-          text: isIt
-            ? `Cartella "${meta.name}" (${meta.basePrefix || meta.name}) montata Live! Tutti i file al suo interno sono ora sbloccati per :e, :r, :tear e :w.`
-            : `Folder "${meta.name}" (${meta.basePrefix || meta.name}) mounted Live! All files inside are now unlocked for :e, :r, :tear, and :w.`,
-        });
-
-        if (targetForInference) {
-          await executePath(targetForInference, action);
-        }
-        return;
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
-        const isIframeBlocked =
-          isRunningInCrossOriginIframe() ||
-          err?.name === 'SecurityError' ||
-          String(err?.message || '').toLowerCase().includes('cross origin');
-        if (isIframeBlocked) {
-          setStatusMessage({
-            type: 'error',
-            text: isIt
-              ? 'Chrome blocca l\'accesso live alle cartelle locali dentro un iframe embedded. Apri LiViA in una scheda autonoma (o come app PWA installata) per usare :e direttamente su cartelle locali.'
-              : 'Chrome blocks live local folder access inside an embedded iframe. Open LiViA in a standalone tab (or installed PWA) to use :e directly on local folders.',
-          });
-          return;
-        }
-        setNeedsUniversalFolderUnlock(true);
-        setStatusMessage({
-          type: 'info',
-          text: isIt
-            ? 'Chromium limita il montaggio diretto su questa cartella di sistema (es. $HOME/Scaricati): usa il pulsante "Seleziona File" qui sotto per agganciare i file direttamente.'
-            : 'Chromium restricts direct folder mounting on this system folder (e.g. $HOME/Downloads): use "Select Files" below to bind files directly.',
-        });
       }
-    } else {
+
+      if (!dirHandle) return;
+
+      const meta = await addMountedDirectoryHandle(dirHandle, undefined, targetForInference);
+      refreshMetadataState();
+      setHasFsHandle(true);
       setStatusMessage({
-        type: 'error',
+        type: 'success',
         text: isIt
-          ? 'Questo browser non supporta l\'accesso live alle cartelle (showDirectoryPicker). Usa Chrome/Edge in una scheda autonoma.'
-          : 'This browser does not support live folder access (showDirectoryPicker). Use Chrome/Edge in a standalone tab.',
+          ? `Cartella "${meta.name}" (${meta.basePrefix || meta.name}) autorizzata! Tutti i file al suo interno sono ora sbloccati per :e, :r, :tear e :w.`
+          : `Folder "${meta.name}" (${meta.basePrefix || meta.name}) authorized! All files inside are now unlocked for :e, :r, :tear, and :w.`,
+      });
+
+      if (targetForInference) {
+        await executePath(targetForInference, action);
+      }
+      return;
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+      // If showDirectoryPicker rejected the chosen folder (e.g. user picked Scaricati from an empty path),
+      // immediately fall back to unrestricted folder selection (<input webkitdirectory>) with zero scary errors!
+      setNeedsUniversalFolderUnlock(true);
+      setStatusMessage({
+        type: 'info',
+        text: isIt
+          ? 'Seleziona la cartella con il selettore universale qui sotto (funziona anche su ~/Scaricati) oppure scegli i file direttamente.'
+          : 'Select the folder with the universal folder selector below (works on ~/Downloads too) or pick files directly.',
       });
     }
   };
@@ -451,8 +445,8 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
         setStatusMessage({
           type: 'info',
           text: isIt
-            ? `La cartella "${err.mountName || ''}" era montata come snapshot statico e non include ancora questo file. Montala in modalità Live per aprire subito qualsiasi file al suo interno (inclusi nuovi file e :w).`
-            : `Folder "${err.mountName || ''}" was mounted as a static snapshot and does not include this file yet. Mount it Live to open any existing or new file inside it (with :w).`,
+            ? `La cartella "${err.mountName || ''}" è autorizzata ma non include ancora questo file. Aggiorna la cartella oppure apri il file direttamente qui sotto.`
+            : `Folder "${err.mountName || ''}" is authorized but does not include this file yet. Refresh the folder or open the file directly below.`,
         });
       } else if (
         err?.code === 'DIRECTORY_PICKER_BLOCKED' ||
@@ -468,11 +462,11 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
           type: 'info',
           text: cov.classification.isDirectHomeRootFile
             ? isIt
-              ? 'Questo file si trova direttamente nella radice $HOME: clicca su "Seleziona File in $HOME (Multiplo)" qui sotto per sbloccarlo.'
-              : 'This file is directly in $HOME root: click "Select Files in $HOME (Multiple)" below to unlock it.'
+              ? 'Seleziona il file in $HOME qui sotto per aprirlo e collegarlo a :e e :w.'
+              : 'Select the file in $HOME below to open and link it to :e and :w.'
             : isIt
-            ? `Per sbloccare i file in "${cov.classification.parentDirName}", scegli qui sotto: selezione file diretta (apre direttamente la cartella senza "Recenti", con :w) oppure montaggio completo (indicizza solo file testo/codice).`
-            : `To unlock files in "${cov.classification.parentDirName}", choose below: direct multi-file selection (opens the folder directly without "Recent", with :w) or full folder mount (indexes text/code files only).`,
+            ? `Autorizza la cartella "${cov.classification.parentDirName}" (indicizza tutti i file testo/codice al suo interno) oppure scegli il file direttamente.`
+            : `Authorize folder "${cov.classification.parentDirName}" (indexes all text/code files inside) or pick the file directly.`,
         });
       } else if (err?.code === 'NO_DRIVE_AUTH') {
         setStatusMessage({
@@ -494,6 +488,24 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const handlePrimarySubmit = () => {
+    const trimmed = posixInput.trim();
+    if (!trimmed) return;
+    if (!isDriveInput && coverageInfo && !coverageInfo.isCovered) {
+      if (coverageInfo.classification.isDirectHomeRootFile) {
+        handleBindMultipleHomeFiles();
+        return;
+      }
+      if (coverageInfo.classification.isSystemBlockedDirectoryMount) {
+        fallbackDirInputRef.current?.click();
+        return;
+      }
+      handleAuthorizeNativeDirectory();
+      return;
+    }
+    executePath(trimmed, action);
   };
 
   const isRootReady =
@@ -649,7 +661,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      executePath(posixInput, action);
+                      handlePrimarySubmit();
                     } else if (e.key === 'Escape') {
                       onClose();
                     }
@@ -764,21 +776,21 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={handleAuthorizeNativeDirectory}
+                    onClick={() => fallbackDirInputRef.current?.click()}
                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-2 shadow-lg shadow-emerald-950/50 transition-colors cursor-pointer"
                   >
-                    <FolderPlus size={15} />
+                    <RefreshCw size={14} />
                     {isIt
-                      ? `Monta "${staleFallbackMount.name}" in modalità Live (tutti i file + :w)`
-                      : `Mount "${staleFallbackMount.name}" Live (all files + :w)`}
+                      ? `Aggiorna "${staleFallbackMount.name}"`
+                      : `Refresh "${staleFallbackMount.name}"`}
                   </button>
                   <button
                     type="button"
-                    onClick={() => fallbackDirInputRef.current?.click()}
+                    onClick={handleBindMultipleHomeFiles}
                     className="px-3.5 py-2 bg-zinc-800 hover:bg-zinc-700 text-emerald-300 border border-emerald-500/40 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
                   >
-                    <RefreshCw size={14} />
-                    {isIt ? 'Aggiorna Snapshot' : 'Refresh Snapshot'}
+                    <FileCheck2 size={14} />
+                    {isIt ? 'Apri file singolo' : 'Open single file'}
                   </button>
                 </div>
               )}
@@ -786,27 +798,25 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={handleBindMultipleHomeFiles}
+                    onClick={() => fallbackDirInputRef.current?.click()}
                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-2 shadow-lg shadow-emerald-950/50 transition-colors cursor-pointer"
                   >
-                    <FileCheck2 size={15} />
+                    <FolderPlus size={15} />
                     {coverageInfo && !coverageInfo.classification.isDirectHomeRootFile
                       ? isIt
-                        ? `Seleziona File in "${coverageInfo.classification.parentDirName}" (Apre la cartella, :w attivo)`
-                        : `Select Files in "${coverageInfo.classification.parentDirName}" (Opens folder directly, :w active)`
+                        ? `Autorizza "${coverageInfo.classification.parentDirName}" (Tutti i file testo/codice)`
+                        : `Authorize "${coverageInfo.classification.parentDirName}" (All text/code files)`
                       : isIt
-                      ? 'Seleziona File in Scaricati / $HOME (Apre cartella, :w attivo)'
-                      : 'Select Files in Downloads / $HOME (Opens folder directly, :w active)'}
+                      ? 'Autorizza Cartella (inclusa ~/Scaricati)'
+                      : 'Authorize Folder (including ~/Downloads)'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => fallbackDirInputRef.current?.click()}
+                    onClick={handleBindMultipleHomeFiles}
                     className="px-3.5 py-2 bg-zinc-800 hover:bg-zinc-700 text-emerald-300 border border-emerald-500/40 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
                   >
-                    <FolderPlus size={14} />
-                    {isIt
-                      ? 'Monta Intera Cartella (Solo file testo/codice)'
-                      : 'Mount Whole Folder (Text/code files only)'}
+                    <FileCheck2 size={14} />
+                    {isIt ? 'Apri file singolo / multiplo' : 'Pick single / multiple files'}
                   </button>
                 </div>
               )}
@@ -975,11 +985,15 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                         <span
                           className={`text-[9px] font-sans px-1.5 py-0.5 rounded border ${
                             isSnapshot
-                              ? 'bg-zinc-800 text-zinc-400 border-zinc-700'
+                              ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
                               : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
                           }`}
                         >
-                          {isSnapshot ? 'Snapshot' : 'Live'}
+                          {isSnapshot
+                            ? dir.indexedFileCount !== undefined
+                              ? `${dir.indexedFileCount} file`
+                              : isIt ? 'Attiva' : 'Active'
+                            : 'Live'}
                         </span>
                         {needsReauth && (
                           <button
@@ -994,11 +1008,11 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                         {isSnapshot && (
                           <button
                             type="button"
-                            onClick={handleAuthorizeNativeDirectory}
+                            onClick={() => fallbackDirInputRef.current?.click()}
                             className="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-[10px] font-sans font-semibold cursor-pointer"
-                            title={isIt ? 'Aggiorna a montaggio Live per vedere tutti i file nuovi' : 'Upgrade to Live mount to see all new files'}
+                            title={isIt ? 'Aggiorna elenco file nella cartella' : 'Refresh files in folder'}
                           >
-                            {isIt ? 'Aggiorna Live' : 'Upgrade Live'}
+                            {isIt ? 'Aggiorna' : 'Refresh'}
                           </button>
                         )}
                         <button
@@ -1245,7 +1259,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
             <button
               type="button"
               disabled={isLoading || !posixInput.trim()}
-              onClick={() => executePath(posixInput, action)}
+              onClick={handlePrimarySubmit}
               className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 shadow-lg shadow-emerald-950/50 cursor-pointer"
             >
               {isDriveInput ? <Cloud size={14} /> : <Terminal size={14} />}

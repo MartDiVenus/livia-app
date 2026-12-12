@@ -273,7 +273,7 @@ export function VimEditor({
         });
         setCursorPos({ line: targetLineNum, col: 1 });
         onCursorChangeRef.current?.(targetLineNum, 1);
-        view.contentDOM.focus();
+        focusEditorAppropriately(view);
       }
     };
     window.addEventListener('livia-goto-line', handleGotoLine as EventListener);
@@ -299,7 +299,7 @@ export function VimEditor({
     });
     const updatedDoc = view.state.doc.toString();
     setContentRef.current?.(updatedDoc);
-    view.contentDOM.focus();
+    focusEditorAppropriately(view);
   }, []);
 
   useEffect(() => {
@@ -320,6 +320,20 @@ export function VimEditor({
   const [isNormalCaptureFocused, setIsNormalCaptureFocused] = useState(false);
   const isSoftKeyboardOpenRef = useRef<boolean>(Boolean(isSoftKeyboardOpen));
   isSoftKeyboardOpenRef.current = Boolean(isSoftKeyboardOpen);
+  const focusEditorAppropriately = useCallback((view: EditorView | null | undefined) => {
+    if (!view) return;
+    const currentCm = getCM(view) as any;
+    if (
+      isTouchDeviceRef.current &&
+      isSoftKeyboardOpenRef.current &&
+      !currentCm?.state?.vim?.insertMode &&
+      normalCaptureControllerRef.current
+    ) {
+      normalCaptureControllerRef.current.focus();
+    } else {
+      view.contentDOM.focus();
+    }
+  }, []);
   const setContentRef = useRef(setContent);
   useEffect(() => {
     setContentRef.current = setContent;
@@ -490,7 +504,7 @@ export function VimEditor({
         v.dispatch({
           effects: EditorView.scrollIntoView(head, { y: 'center' })
         });
-        v.contentDOM.focus();
+        focusEditorAppropriately(v);
       }
     }, 60);
 
@@ -571,7 +585,7 @@ export function VimEditor({
         selection: { anchor: pos + (offset !== undefined ? offset : text.length) }
       });
     });
-    view.contentDOM.focus();
+    focusEditorAppropriately(view);
   };
 
   const appendToBottom = (text: string) => {
@@ -1482,7 +1496,7 @@ export function VimEditor({
         });
         setCursorPos({ line: targetLineNum, col: 1 });
         onCursorChangeRef.current?.(targetLineNum, 1);
-        view.contentDOM.focus();
+        focusEditorAppropriately(view);
       },
 
       openAiAssistant: () => {
@@ -1577,6 +1591,23 @@ export function VimEditor({
                   <ZoomIn size={16} className="sm:size-[13px]" />
                 </button>
               </div>
+
+              {/* Outline / TOC Toggle in Fullscreen Preview (MD only) */}
+              {format === 'md' && (
+                <button
+                  type="button"
+                  onClick={() => setShowToc(!showToc)}
+                  className={`flex items-center gap-1.5 px-3 py-2 sm:px-2.5 sm:py-1 rounded-xl sm:rounded-lg text-sm sm:text-xs font-bold border transition-all cursor-pointer shadow-xs ${
+                    showToc
+                      ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-[#8AB4F8] dark:border-blue-900'
+                      : 'bg-white dark:bg-[#0D0F12] text-gray-600 dark:text-zinc-300 border-gray-200 dark:border-[#2D2D2D] hover:bg-gray-100 dark:hover:bg-zinc-800'
+                  }`}
+                  title={lang === 'it' ? 'Mostra/Nascondi Indice' : 'Toggle Outline'}
+                >
+                  <ListTree size={16} className="sm:size-[13px]" />
+                  <span className="hidden sm:inline">{lang === 'it' ? 'Indice' : 'Outline'}</span>
+                </button>
+              )}
 
               {/* Split View Toggle */}
               <button
@@ -1738,9 +1769,10 @@ export function VimEditor({
                   const willShow = !showPreview;
                   setShowPreview(willShow);
                   if (willShow) {
-                    // Se siamo su schermi piccoli (< 1024px, lg breakpoint Tailwind), attiva automaticamente il full screen
+                    // Se siamo su schermi piccoli (< 1024px, lg breakpoint Tailwind), attiva automaticamente il full screen e nascondi la TOC per lasciare spazio all'anteprima
                     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
                       setIsPreviewFullScreen(true);
+                      setShowToc(false);
                     }
                   } else {
                     setIsPreviewFullScreen(false);
@@ -1814,130 +1846,148 @@ export function VimEditor({
       </div>
 
       <div className="flex-1 flex overflow-hidden min-h-0 min-w-0">
-        <PanelGroup orientation="horizontal" id="livia-layout">
-          {/* Code Editor Panel */}
-          {(!showPreview || !isPreviewFullScreen) && (
-            <Panel 
-              defaultSize={showPreview ? 50 : 100} 
-              minSize={15} 
-              className={`flex relative overflow-hidden bg-gray-50 dark:bg-[#16181D] transition-colors duration-200 min-w-0 min-h-0`}
-            >
-            
-          <div className={`flex-1 overflow-hidden ${currentMode === 'insert' ? 'cm-mode-insert' : 'cm-mode-' + currentMode} ${isNormalCaptureFocused ? 'livia-normal-capture-focused' : ''}`} style={{ fontSize: `${editorFontSize}px` }}>
-            {isTouchDevice && (
-              <input
-                ref={normalCaptureInputRef}
-                id="livia-mobile-normal-capture"
-                type="text"
-                inputMode="text"
-                enterKeyHint="done"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                data-gramm="false"
-                tabIndex={-1}
-                aria-label={lang === 'it' ? 'Input comandi Vim modalità normale' : 'Vim Normal Mode command input'}
-                className="fixed top-0 left-0 w-px h-px opacity-0 pointer-events-none -z-10 border-0 p-0 m-0 text-[16px] caret-transparent"
-              />
-            )}
-            <CodeMirror
-              ref={editorRef}
-              value={content}
-              height="100%"
-              theme={
-                theme === 'dark' 
-                  ? 'dark' 
-                  : theme === 'light' 
-                    ? 'light' 
-                    : (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-              }
-              extensions={extensions}
-              basicSetup={basicSetupOptions}
-              onCreateEditor={handleCreateEditor}
-              onChange={handleEditorChange}
-              className="h-full"
-            />
-          
-          </div>
-            </Panel>
-          )}
+        {(() => {
+          const isEditorVisible = !showPreview || !isPreviewFullScreen;
+          const isTocVisible = showPreview && format === 'md' && showToc;
+          const editorDefaultSize = !showPreview ? '100%' : isTocVisible ? '40%' : '50%';
+          const previewDefaultSize = !isEditorVisible
+            ? (isTocVisible ? '78%' : '100%')
+            : (isTocVisible ? '42%' : '50%');
+          const tocDefaultSize = isEditorVisible ? '18%' : '22%';
 
-          {showPreview && !isPreviewFullScreen && (
-            <PanelResizeHandle className="w-1.5 sm:w-2 bg-gray-200 dark:bg-[#2D2D2D] hover:bg-blue-400 dark:hover:bg-blue-500 active:bg-blue-600 cursor-col-resize transition-colors z-10 flex-shrink-0" />
-          )}
-
-          {/* Preview Pane */}
-          {showPreview && (
-            <Panel defaultSize={50} minSize={20} className="flex min-h-0 min-w-0 bg-gray-50 dark:bg-[#0D0F12] transition-colors duration-200">
-              <PanelGroup orientation="horizontal">
-                
-                {/* Rich Preview Content */}
-                <Panel minSize={30} className="flex-1 p-4 sm:p-6 font-mono text-xs overflow-y-auto leading-6 select-text" style={{ fontFamily: '"DejaVu Sans Mono", "Courier New", Courier, monospace' }}>
-                  {!isPreviewFullScreen && (
-              <div className="flex flex-wrap justify-between items-center border-b border-gray-200 dark:border-[#2D2D2D] pb-3 mb-4 gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-gray-700 dark:text-zinc-200 uppercase flex items-center gap-1.5 font-sans">
-                    <Sparkles size={13} className="text-[#8AB4F8]" /> {lang === 'it' ? "Anteprima Formattata" : "Formatted Preview"} ({format.toUpperCase()})
-                  </span>
-                  <span className="text-[10px] font-sans px-1.5 py-0.5 rounded bg-gray-200/60 dark:bg-zinc-800 text-gray-600 dark:text-zinc-400">
-                    {lang === 'it' ? "Solo Lettura" : "Read Only"}
-                  </span>
-                </div>
-
-                {/* Preview Zoom & Fullscreen Controls */}
-                <div className="flex items-center gap-1.5 font-sans">
-                  <div className="flex items-center gap-0.5 bg-white dark:bg-[#16181D] border border-gray-200 dark:border-[#2D2D2D] rounded-lg p-0.5 shadow-xs">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewZoom(Math.max(50, previewZoom - 10))}
-                      className="p-1 text-gray-500 hover:text-gray-900 dark:hover:text-white rounded hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors"
-                    >
-                      <ZoomOut size={13} />
-                    </button>
-                    <span className="text-[9px] font-mono font-bold px-1 py-0.5 w-9 text-center text-gray-600 dark:text-zinc-400">
-                      {previewZoom}%
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewZoom(Math.min(200, previewZoom + 10))}
-                      className="p-1 text-gray-500 hover:text-gray-900 dark:hover:text-white rounded hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors"
-                    >
-                      <ZoomIn size={13} />
-                    </button>
+          return (
+            <PanelGroup orientation="horizontal" id="livia-layout" className="w-full h-full">
+              {/* Code Editor Panel */}
+              {isEditorVisible && (
+                <Panel
+                  id="editor-panel"
+                  defaultSize={editorDefaultSize}
+                  minSize="20%"
+                  className="flex relative overflow-hidden bg-gray-50 dark:bg-[#16181D] transition-colors duration-200 min-w-0 min-h-0 h-full"
+                >
+                  <div className={`flex-1 overflow-hidden ${currentMode === 'insert' ? 'cm-mode-insert' : 'cm-mode-' + currentMode} ${isNormalCaptureFocused ? 'livia-normal-capture-focused' : ''}`} style={{ fontSize: `${editorFontSize}px` }}>
+                    {isTouchDevice && (
+                      <input
+                        ref={normalCaptureInputRef}
+                        id="livia-mobile-normal-capture"
+                        type="text"
+                        inputMode="text"
+                        enterKeyHint="done"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        data-gramm="false"
+                        tabIndex={-1}
+                        aria-label={lang === 'it' ? 'Input comandi Vim modalità normale' : 'Vim Normal Mode command input'}
+                        className="fixed top-0 left-0 w-px h-px opacity-0 pointer-events-none -z-10 border-0 p-0 m-0 text-[16px] caret-transparent"
+                      />
+                    )}
+                    <CodeMirror
+                      ref={editorRef}
+                      value={content}
+                      height="100%"
+                      theme={
+                        theme === 'dark'
+                          ? 'dark'
+                          : theme === 'light'
+                            ? 'light'
+                            : (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+                      }
+                      extensions={extensions}
+                      basicSetup={basicSetupOptions}
+                      onCreateEditor={handleCreateEditor}
+                      onChange={handleEditorChange}
+                      className="h-full"
+                    />
                   </div>
-                  
-                  
-                  {format === 'md' && (
-                    <button
-                      type="button"
-                      onClick={() => setShowToc(!showToc)}
-                      className={`hidden lg:flex p-1.5 bg-white dark:bg-[#16181D] border border-gray-200 dark:border-[#2D2D2D] rounded-lg transition-all items-center justify-center shadow-xs ${showToc ? 'text-blue-600 dark:text-[#8AB4F8] hover:bg-blue-50 dark:hover:bg-blue-900/30' : 'text-gray-600 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-zinc-800'}`}
-                      title={lang === 'it' ? "Mostra/Nascondi Indice" : "Toggle Outline"}
-                    >
-                      <ListTree size={13} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setIsPreviewFullScreen(true)}
-                    className="hidden lg:flex p-1.5 bg-white dark:bg-[#16181D] border border-gray-200 dark:border-[#2D2D2D] text-gray-600 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-zinc-800 transition-all items-center justify-center shadow-xs"
-                    title="A tutto schermo"
-                  >
-                    <Maximize2 size={13} />
-                  </button>
+                </Panel>
+              )}
 
-                  <button
-                    type="button"
-                    onClick={() => setShowPreview(false)}
-                    className="p-1.5 bg-white dark:bg-[#16181D] border border-gray-200 dark:border-[#2D2D2D] text-gray-600 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/30 transition-all flex items-center justify-center shadow-xs ml-1"
-                    title="Chiudi anteprima"
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-              </div>
-            )}
+              {showPreview && isEditorVisible && (
+                <PanelResizeHandle className="w-1.5 sm:w-2 bg-gray-200 dark:bg-[#2D2D2D] hover:bg-blue-400 dark:hover:bg-blue-500 active:bg-blue-600 cursor-col-resize transition-colors z-10 flex-shrink-0" />
+              )}
+
+              {/* Rich Preview Content Panel */}
+              {showPreview && (
+                <Panel
+                  id="preview-panel"
+                  defaultSize={previewDefaultSize}
+                  minSize="25%"
+                  className={`h-full min-h-0 min-w-0 bg-gray-50 dark:bg-[#0D0F12] transition-colors duration-200 p-4 sm:p-6 overflow-y-auto leading-6 select-text ${
+                    format === 'md' || format === 'docx' || format === 'txt'
+                      ? 'font-sans text-sm'
+                      : 'font-mono text-xs'
+                  }`}
+                  style={
+                    format === 'md' || format === 'docx' || format === 'txt'
+                      ? undefined
+                      : { fontFamily: '"DejaVu Sans Mono", "Courier New", Courier, monospace' }
+                  }
+                >
+                  {!isPreviewFullScreen && (
+                    <div className="flex flex-wrap justify-between items-center border-b border-gray-200 dark:border-[#2D2D2D] pb-3 mb-4 gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-gray-700 dark:text-zinc-200 uppercase flex items-center gap-1.5 font-sans">
+                          <Sparkles size={13} className="text-[#8AB4F8]" /> {lang === 'it' ? "Anteprima Formattata" : "Formatted Preview"} ({format.toUpperCase()})
+                        </span>
+                        <span className="text-[10px] font-sans px-1.5 py-0.5 rounded bg-gray-200/60 dark:bg-zinc-800 text-gray-600 dark:text-zinc-400">
+                          {lang === 'it' ? "Solo Lettura" : "Read Only"}
+                        </span>
+                      </div>
+
+                      {/* Preview Zoom & Fullscreen Controls */}
+                      <div className="flex items-center gap-1.5 font-sans">
+                        <div className="flex items-center gap-0.5 bg-white dark:bg-[#16181D] border border-gray-200 dark:border-[#2D2D2D] rounded-lg p-0.5 shadow-xs">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewZoom(Math.max(50, previewZoom - 10))}
+                            className="p-1 text-gray-500 hover:text-gray-900 dark:hover:text-white rounded hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                          >
+                            <ZoomOut size={13} />
+                          </button>
+                          <span className="text-[9px] font-mono font-bold px-1 py-0.5 w-9 text-center text-gray-600 dark:text-zinc-400">
+                            {previewZoom}%
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPreviewZoom(Math.min(200, previewZoom + 10))}
+                            className="p-1 text-gray-500 hover:text-gray-900 dark:hover:text-white rounded hover:bg-gray-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                          >
+                            <ZoomIn size={13} />
+                          </button>
+                        </div>
+
+                        {format === 'md' && (
+                          <button
+                            type="button"
+                            onClick={() => setShowToc(!showToc)}
+                            className={`flex p-1.5 bg-white dark:bg-[#16181D] border border-gray-200 dark:border-[#2D2D2D] rounded-lg transition-all items-center justify-center shadow-xs cursor-pointer ${showToc ? 'text-blue-600 dark:text-[#8AB4F8] hover:bg-blue-50 dark:hover:bg-blue-900/30' : 'text-gray-600 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-zinc-800'}`}
+                            title={lang === 'it' ? "Mostra/Nascondi Indice" : "Toggle Outline"}
+                          >
+                            <ListTree size={13} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setIsPreviewFullScreen(true)}
+                          className="hidden lg:flex p-1.5 bg-white dark:bg-[#16181D] border border-gray-200 dark:border-[#2D2D2D] text-gray-600 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white rounded-lg hover:bg-gray-100 dark:hover:bg-zinc-800 transition-all items-center justify-center shadow-xs cursor-pointer"
+                          title={lang === 'it' ? 'A tutto schermo' : 'Fullscreen'}
+                        >
+                          <Maximize2 size={13} />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setShowPreview(false)}
+                          className="p-1.5 bg-white dark:bg-[#16181D] border border-gray-200 dark:border-[#2D2D2D] text-gray-600 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/30 transition-all flex items-center justify-center shadow-xs ml-1 cursor-pointer"
+                          title={lang === 'it' ? 'Chiudi anteprima' : 'Close preview'}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <RichPreviewPane
                     content={deferredPreviewContent}
                     format={format}
@@ -1945,28 +1995,33 @@ export function VimEditor({
                     previewZoom={previewZoom}
                   />
                 </Panel>
-                
-                {/* TOC Panel */}
-                {format === 'md' && showToc && (
-                  <>
-                    <PanelResizeHandle className="w-1.5 sm:w-2 bg-gray-200 dark:bg-[#2D2D2D] hover:bg-blue-400 dark:hover:bg-blue-500 active:bg-blue-600 cursor-col-resize transition-colors z-10 flex-shrink-0" />
-                    <Panel defaultSize={25} minSize={15} className="bg-white dark:bg-[#16181D] overflow-hidden">
-                      <TableOfContents 
-                   content={deferredPreviewContent}
-                   lang={lang}
-                   activeLine={cursorPos.line}
-                   onNavigate={(line) => {
-                     window.dispatchEvent(new CustomEvent('livia-goto-line', { detail: { line } }));
-                   }}
-                />
-                    </Panel>
-                  </>
-                )}
-                
-              </PanelGroup>
-            </Panel>
-          )}
-        </PanelGroup>
+              )}
+
+              {/* TOC / Outline Panel */}
+              {isTocVisible && (
+                <>
+                  <PanelResizeHandle className="w-1.5 sm:w-2 bg-gray-200 dark:bg-[#2D2D2D] hover:bg-blue-400 dark:hover:bg-blue-500 active:bg-blue-600 cursor-col-resize transition-colors z-10 flex-shrink-0" />
+                  <Panel
+                    id="toc-panel"
+                    defaultSize={tocDefaultSize}
+                    minSize="12%"
+                    maxSize="35%"
+                    className="h-full min-h-0 min-w-0 bg-white dark:bg-[#16181D] overflow-hidden"
+                  >
+                    <TableOfContents
+                      content={deferredPreviewContent}
+                      lang={lang}
+                      activeLine={cursorPos.line}
+                      onNavigate={(line) => {
+                        window.dispatchEvent(new CustomEvent('livia-goto-line', { detail: { line } }));
+                      }}
+                    />
+                  </Panel>
+                </>
+              )}
+            </PanelGroup>
+          );
+        })()}
       </div>
       {/* Mode Selection Popover Menu */}
           {showModeMenu && (
