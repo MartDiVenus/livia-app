@@ -2,6 +2,11 @@ import mammoth from 'mammoth';
 import { convertGoogleDocsHtmlToMarkdown, sanitizeText } from './googleDocsHelper';
 import { createDocxBlob } from './docxExport';
 import { FileFormat } from '../types';
+import {
+  isLocalBridgeEnabled,
+  readFileViaLocalBridge,
+  writeFileViaLocalBridge,
+} from './localPosixBridge';
 
 export interface PosixRootConfig {
   rootName: string;
@@ -41,6 +46,7 @@ export interface PosixResolvedFile {
   relativePath: string;
   canWriteDisk: boolean;
   mountedDirName?: string;
+  isNewFile?: boolean;
 }
 
 export interface PosixTargetClassification {
@@ -1987,6 +1993,7 @@ export function hasFallbackFilesInMemory(): boolean {
 }
 
 export function hasAnyPosixAuthorization(): boolean {
+  if (isLocalBridgeEnabled()) return true;
   const cfg = getPosixRootConfig();
   const mounts = getMountedDirectoriesMeta();
   const bound = getBoundPosixFilesMeta();
@@ -2185,12 +2192,16 @@ export function computeRelativeCandidates(
 
 export function getPosixPathCoverageInfo(rawPath: string): {
   isCovered: boolean;
+  coveredByLocalBridge?: boolean;
   coveredByMount?: MountedPosixDirectoryMeta;
   coveredByBoundFile?: BoundPosixFileMeta;
   classification: PosixTargetClassification;
 } {
   const classification = classifyPosixTargetPath(rawPath);
   const { normPath } = classification;
+  if (isLocalBridgeEnabled() && (normPath.includes('/') || normPath.startsWith('~'))) {
+    return { isCovered: true, coveredByLocalBridge: true, classification };
+  }
   const eqPaths = getEquivalentHomePaths(normPath);
 
   const boundList = getBoundPosixFilesMeta();
@@ -2444,6 +2455,44 @@ export async function resolveAndReadPosixFile(
   const eqPaths = getEquivalentHomePaths(normPath);
   const mountsSync = getMountedDirectoriesMeta();
   let mountNeedingReauth: { id: string; name: string } | null = null;
+
+  // -1. LOCAL POSIX BRIDGE FAST PATH (zero browser pickers, zero permissions, direct disk read!)
+  const isExplicitPosixPath = normPath.includes('/') || normPath.startsWith('~');
+  if (isLocalBridgeEnabled() && isExplicitPosixPath) {
+    const bridgeRes = await readFileViaLocalBridge(normPath);
+    if (bridgeRes.ok) {
+      if (bridgeRes.isDirectory) {
+        const previewList = (bridgeRes.entries || []).slice(0, 8).join(', ');
+        throw new Error(
+          `"${bridgeRes.resolvedPath}" è una cartella (${bridgeRes.entries?.length || 0} elementi${previewList ? `: ${previewList}...` : ''}). Specifica un file.`
+        );
+      }
+      detectAndSaveHomePrefix(bridgeRes.resolvedPath);
+      activeHandlesByFilename.set(bridgeRes.filename, {
+        handle: null,
+        posixPath: bridgeRes.resolvedPath,
+        relativePath: bridgeRes.filename,
+      });
+      addRecentPosixPath({
+        posixPath: bridgeRes.resolvedPath,
+        resolvedRelativePath: bridgeRes.filename,
+        filename: bridgeRes.filename,
+      });
+      return {
+        filename: bridgeRes.filename,
+        content: bridgeRes.content,
+        format: bridgeRes.format,
+        posixPath: bridgeRes.resolvedPath,
+        relativePath: bridgeRes.filename,
+        canWriteDisk: true,
+        mountedDirName: 'Bridge Locale',
+        isNewFile: !bridgeRes.exists,
+      };
+    } else if ('reason' in bridgeRes && (bridgeRes.reason === 'forbidden' || bridgeRes.reason === 'auth_failed')) {
+      throw new Error(bridgeRes.message);
+    }
+    // If bridge is temporarily unreachable, fall through to any browser-mounted folders or prompt bar
+  }
 
   // 0. ZERO-AWAIT FAST PATH (preserves Chrome transient user activation from `:e <path><Enter>`!):
   //    Before ANY IndexedDB await, check if a matching mounted FS API directory handle is already
@@ -2856,6 +2905,27 @@ export async function writePosixFile(
     resolvedFilename = targetPathOrFilename;
   }
 
+  // 0. LOCAL POSIX BRIDGE DIRECT WRITE (instant disk save for :w on any path in $HOME)
+  if (
+    isLocalBridgeEnabled() &&
+    (resolvedPosixPath.startsWith('/') || resolvedPosixPath.startsWith('~'))
+  ) {
+    const bridgeWrite = await writeFileViaLocalBridge(resolvedPosixPath, content, resolvedFilename);
+    if (bridgeWrite.ok) {
+      const finalPath = bridgeWrite.resolvedPath || resolvedPosixPath;
+      activeHandlesByFilename.set(resolvedFilename, {
+        handle: null,
+        posixPath: finalPath,
+        relativePath: resolvedFilename,
+      });
+      return {
+        writtenToDisk: true,
+        posixPath: finalPath,
+        filename: resolvedFilename,
+      };
+    }
+  }
+
   if (!fileHandle) {
     const mounts = getMountedDirectoriesMeta();
     const fsMounts: Array<{ handle: any; name: string; basePrefix: string }> = [];
@@ -2989,6 +3059,8 @@ export function getActivePosixInfoForFilename(filename: string): { posixPath: st
   if (!entry) return null;
   return {
     posixPath: entry.posixPath,
-    canWriteDisk: Boolean(entry.handle && typeof entry.handle.createWritable === 'function'),
+    canWriteDisk:
+      isLocalBridgeEnabled() ||
+      Boolean(entry.handle && typeof entry.handle.createWritable === 'function'),
   };
 }

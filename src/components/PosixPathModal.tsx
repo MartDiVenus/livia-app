@@ -19,6 +19,10 @@ import {
   Cloud,
   Copy,
   LogIn,
+  Download,
+  Plug,
+  Check,
+  KeyRound,
 } from 'lucide-react';
 import {
   getPosixRootConfig,
@@ -56,6 +60,16 @@ import {
   removeRecentDriveRef,
   RecentDriveEntry,
 } from '../utils/googleDrive';
+import {
+  getLocalBridgeConfig,
+  saveLocalBridgeConfig,
+  regenerateLocalBridgeToken,
+  pingLocalBridge,
+  generateQuickStartCommand,
+  generateSystemdInstallCommand,
+  downloadLocalBridgeScript,
+  LocalBridgeConfig,
+} from '../utils/localPosixBridge';
 
 export type PosixActionType = 'open' | 'read' | 'tear';
 
@@ -100,6 +114,10 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
   const [reauthMount, setReauthMount] = useState<{ id: string; name: string } | null>(null);
   const [staleFallbackMount, setStaleFallbackMount] = useState<{ id: string; name: string } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [bridgeConfig, setBridgeConfig] = useState<LocalBridgeConfig>(() => getLocalBridgeConfig());
+  const [bridgeStatus, setBridgeStatus] = useState<'idle' | 'checking' | 'connected' | 'disconnected'>('idle');
+  const [bridgeHomeDir, setBridgeHomeDir] = useState<string>('');
+  const [copiedBridgeCmd, setCopiedBridgeCmd] = useState<'quick' | 'systemd' | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const fallbackDirInputRef = useRef<HTMLInputElement>(null);
@@ -161,6 +179,26 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
         });
       });
 
+      const currentBridge = getLocalBridgeConfig();
+      setBridgeConfig(currentBridge);
+      if (currentBridge.enabled) {
+        setBridgeStatus('checking');
+        pingLocalBridge(800, currentBridge).then((res) => {
+          if (res.ok) {
+            setBridgeStatus('connected');
+            if (res.homeDir) {
+              setBridgeHomeDir(res.homeDir);
+              setDetectedHomePrefix(res.homeDir);
+              setDetectedHome(res.homeDir);
+            }
+          } else {
+            setBridgeStatus('disconnected');
+          }
+        });
+      } else {
+        setBridgeStatus('idle');
+      }
+
       setTimeout(() => {
         inputRef.current?.focus();
         inputRef.current?.select();
@@ -187,6 +225,73 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
       if (home && home !== detectedHome) {
         setDetectedHome(home);
       }
+    }
+  };
+
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+
+  const handleCheckAndConnectBridge = async (openInputIfReady = true) => {
+    setBridgeStatus('checking');
+    setStatusMessage(null);
+    const res = await pingLocalBridge(1500, bridgeConfig);
+    if (res.ok) {
+      const updated = saveLocalBridgeConfig({ enabled: true, port: bridgeConfig.port, token: bridgeConfig.token });
+      setBridgeConfig(updated);
+      setBridgeStatus('connected');
+      if (res.homeDir) {
+        setBridgeHomeDir(res.homeDir);
+        setDetectedHomePrefix(res.homeDir);
+        setDetectedHome(res.homeDir);
+      }
+      setStatusMessage({
+        type: 'success',
+        text: isIt
+          ? `Bridge Locale connesso su 127.0.0.1:${updated.port}${res.homeDir ? ` (HOME=${res.homeDir})` : ''}! Ora :e, :r, :tear e :w aprono e salvano direttamente senza finestre grafiche.`
+          : `Local Bridge connected on 127.0.0.1:${updated.port}${res.homeDir ? ` (HOME=${res.homeDir})` : ''}! :e, :r, :tear, and :w now open and save directly with zero dialogs.`,
+      });
+      if (openInputIfReady && posixInput.trim() && !isDriveInput) {
+        await executePath(posixInput.trim(), action);
+      }
+    } else {
+      setBridgeStatus('disconnected');
+      setStatusMessage({
+        type: 'error',
+        text:
+          res.error ||
+          (isIt
+            ? `Bridge Locale non in ascolto su 127.0.0.1:${bridgeConfig.port}. Copia e incolla il comando nel terminale (xterm) e riprova.`
+            : `Local Bridge not reachable on 127.0.0.1:${bridgeConfig.port}. Paste the command into your terminal and retry.`),
+      });
+    }
+  };
+
+  const handleCopyBridgeCommand = async (kind: 'quick' | 'systemd') => {
+    const cmd =
+      kind === 'quick'
+        ? generateQuickStartCommand({ port: bridgeConfig.port, token: bridgeConfig.token, origin: currentOrigin })
+        : generateSystemdInstallCommand({ port: bridgeConfig.port, token: bridgeConfig.token, origin: currentOrigin });
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedBridgeCmd(kind);
+      setTimeout(() => setCopiedBridgeCmd(null), 2500);
+      setStatusMessage({
+        type: 'info',
+        text:
+          kind === 'quick'
+            ? isIt
+              ? 'Comando copiato! Incollalo in xterm/terminale, premi Invio e poi clicca "Verifica & Connetti".'
+              : 'Command copied! Paste it into your terminal, press Enter, then click "Verify & Connect".'
+            : isIt
+            ? 'Comando systemd copiato! Incollalo in xterm/terminale per installare l\'avvio automatico al login, poi clicca "Verifica & Connetti".'
+            : 'systemd install command copied! Paste it into your terminal for auto-start on login, then click "Verify & Connect".',
+      });
+    } catch {
+      setStatusMessage({
+        type: 'error',
+        text: isIt
+          ? 'Impossibile copiare automaticamente negli appunti. Usa "Scarica livia-bridge.py".'
+          : 'Could not copy to clipboard automatically. Use "Download livia-bridge.py".',
+      });
     }
   };
 
@@ -624,7 +729,11 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                   ) : coverageInfo?.isCovered ? (
                     <>
                       <CheckCircle2 size={12} />
-                      {coverageInfo.coveredByMount
+                      {coverageInfo.coveredByLocalBridge
+                        ? isIt
+                          ? 'Bridge Locale attivo (Diretto · Zero finestre)'
+                          : 'Local Bridge active (Direct · Zero dialogs)'
+                        : coverageInfo.coveredByMount
                         ? isIt
                           ? `Coperto da cartella "${coverageInfo.coveredByMount.name}" (Istantaneo)`
                           : `Covered by folder "${coverageInfo.coveredByMount.name}" (Instant)`
@@ -823,7 +932,157 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
             </div>
           )}
 
-          {/* Section 2A: Google Drive Direct URL/ID Status */}
+          {/* Section 2A: Native Local POSIX Bridge (Zero browser dialogs, true Vim :e / :r / :w) */}
+          <div className="p-4 rounded-xl bg-emerald-950/20 border border-emerald-700/40 space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Plug size={16} className={bridgeStatus === 'connected' ? 'text-emerald-400' : 'text-zinc-400'} />
+                <span className="text-xs font-bold uppercase tracking-wider text-emerald-200">
+                  {isIt
+                    ? 'Modalità Vim Diretta — Bridge Locale Linux / macOS (Zero Finestre)'
+                    : 'Direct Vim Mode — Local Linux / macOS Bridge (Zero Dialogs)'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 text-[11px] font-mono px-2 py-0.5 rounded border ${
+                    bridgeStatus === 'connected'
+                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                      : bridgeStatus === 'checking'
+                      ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                      : 'bg-zinc-900 border-zinc-700 text-zinc-400'
+                  }`}
+                >
+                  {bridgeStatus === 'connected'
+                    ? `127.0.0.1:${bridgeConfig.port} · ${isIt ? 'Connesso' : 'Connected'}`
+                    : bridgeStatus === 'checking'
+                    ? isIt ? 'Verifica...' : 'Checking...'
+                    : bridgeConfig.enabled
+                    ? `127.0.0.1:${bridgeConfig.port} · ${isIt ? 'Offline' : 'Offline'}`
+                    : isIt ? 'Non attivo' : 'Inactive'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextEnabled = !bridgeConfig.enabled;
+                    const updated = saveLocalBridgeConfig({ enabled: nextEnabled });
+                    setBridgeConfig(updated);
+                    if (!nextEnabled) {
+                      setBridgeStatus('idle');
+                    } else {
+                      handleCheckAndConnectBridge(false);
+                    }
+                  }}
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold border transition-colors cursor-pointer ${
+                    bridgeConfig.enabled
+                      ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-300 hover:bg-emerald-600/30'
+                      : 'bg-zinc-800 border-zinc-700 text-zinc-300 hover:bg-zinc-700'
+                  }`}
+                >
+                  {bridgeConfig.enabled ? (isIt ? 'Attivo' : 'On') : (isIt ? 'Spento' : 'Off')}
+                </button>
+              </div>
+            </div>
+
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              {isIt
+                ? 'Avvia una volta questo micro-servizio Python locale (solo 127.0.0.1, protetto da token 256-bit e origine esclusiva): :e, :r, :tear e :w apriranno e salveranno qualsiasi file in $HOME (inclusi ~/Scaricati e ~/Progetti/...) istantaneamente, senza finestre grafiche e senza autorizzazioni.'
+                : 'Run this tiny local Python service once (127.0.0.1 only, protected by a 256-bit token and strict origin check): :e, :r, :tear, and :w will open and save any file in $HOME (including ~/Downloads and ~/Projects/...) instantly with zero browser dialogs.'}
+            </p>
+
+            {bridgeHomeDir && bridgeStatus === 'connected' && (
+              <div className="text-[11px] font-mono text-emerald-300/90">
+                $HOME = {bridgeHomeDir}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleCheckAndConnectBridge(true)}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-emerald-950/50 transition-colors cursor-pointer"
+              >
+                <RefreshCw size={13} className={bridgeStatus === 'checking' ? 'animate-spin' : ''} />
+                {isIt ? 'Verifica & Connetti' : 'Verify & Connect'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleCopyBridgeCommand('quick')}
+                className="px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-emerald-300 border border-emerald-500/40 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                title={isIt ? 'Copia comando da incollare in xterm per avviare subito il bridge' : 'Copy terminal command to start the bridge immediately'}
+              >
+                {copiedBridgeCmd === 'quick' ? <Check size={13} /> : <Terminal size={13} />}
+                {copiedBridgeCmd === 'quick'
+                  ? isIt ? 'Copiato!' : 'Copied!'
+                  : isIt ? 'Copia comando xterm' : 'Copy terminal command'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleCopyBridgeCommand('systemd')}
+                className="px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+                title={isIt ? 'Installa come servizio utente systemd (avvio automatico a ogni login Linux)' : 'Install as systemd user service (auto-starts on every Linux login)'}
+              >
+                {copiedBridgeCmd === 'systemd' ? <Check size={13} className="text-emerald-400" /> : <ShieldCheck size={13} className="text-emerald-400" />}
+                {copiedBridgeCmd === 'systemd'
+                  ? isIt ? 'Copiato!' : 'Copied!'
+                  : isIt ? 'Auto-avvio systemd' : 'systemd auto-start'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  downloadLocalBridgeScript({
+                    port: bridgeConfig.port,
+                    token: bridgeConfig.token,
+                    origin: currentOrigin,
+                  })
+                }
+                className="px-3 py-2 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Download size={13} />
+                livia-bridge.py
+              </button>
+            </div>
+
+            <div className="pt-2 border-t border-emerald-800/30 flex flex-wrap items-center gap-3 text-[11px] text-zinc-400">
+              <label className="flex items-center gap-1.5">
+                <span>{isIt ? 'Porta:' : 'Port:'}</span>
+                <input
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  value={bridgeConfig.port}
+                  onChange={(e) => {
+                    const updated = saveLocalBridgeConfig({ port: Number(e.target.value) });
+                    setBridgeConfig(updated);
+                  }}
+                  className="w-20 bg-zinc-950 border border-zinc-700 rounded px-2 py-0.5 font-mono text-zinc-200 text-[11px] outline-none"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const updated = regenerateLocalBridgeToken();
+                  setBridgeConfig(updated);
+                  setBridgeStatus('disconnected');
+                  setStatusMessage({
+                    type: 'info',
+                    text: isIt
+                      ? 'Nuovo token generato: riesegui il comando in terminale per aggiornare livia-bridge.py.'
+                      : 'New token generated: re-run the terminal command to update livia-bridge.py.',
+                  });
+                }}
+                className="inline-flex items-center gap-1 text-zinc-400 hover:text-emerald-300 transition-colors cursor-pointer"
+              >
+                <KeyRound size={12} />
+                {isIt ? 'Rigenera token' : 'Regenerate token'}
+              </button>
+            </div>
+          </div>
+
+          {/* Section 2B: Google Drive Direct URL/ID Status */}
           <div className="p-3.5 rounded-xl bg-zinc-950/80 border border-zinc-800 flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-2.5 min-w-0">
               <Cloud size={16} className={driveUser ? 'text-blue-400 shrink-0' : 'text-zinc-500 shrink-0'} />

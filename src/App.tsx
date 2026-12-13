@@ -221,8 +221,10 @@ import {
   mountLiveDirectoryForPath,
   promptAndBindSinglePosixFile,
   classifyPosixTargetPath,
+  setDetectedHomePrefix,
   PosixResolvedFile,
 } from './utils/posixFileSystem';
+import { isLocalBridgeEnabled, pingLocalBridge } from './utils/localPosixBridge';
 import { MarkdownPreview } from './components/MarkdownPreview';
 import { TableOfContents } from './components/TableOfContents';
 
@@ -508,6 +510,15 @@ export default function App() {
   useEffect(() => {
     if (typeof window !== 'undefined') {
       warmUpPosixHandlesCache().catch(() => {});
+      if (isLocalBridgeEnabled()) {
+        pingLocalBridge(800)
+          .then((res) => {
+            if (res.ok && res.homeDir) {
+              setDetectedHomePrefix(res.homeDir);
+            }
+          })
+          .catch(() => {});
+      }
       const savedModel = localStorage.getItem('livia_gemini_model');
       const normalizedModel = normalizeAiModelTier(savedModel);
       if (savedModel !== normalizedModel) {
@@ -1564,12 +1575,16 @@ export default function App() {
       setActiveDriveFileId(null);
       setFileSessionId(prev => prev + 1);
       showToast(
-        lang === 'it'
+        resolved.isNewFile
+          ? lang === 'it'
+            ? `Nuovo file "${resolved.filename}" (${resolved.posixPath}) — usa :w per salvarlo su disco.`
+            : `New file "${resolved.filename}" (${resolved.posixPath}) — use :w to save to disk.`
+          : lang === 'it'
           ? resolved.mountedDirName
-            ? `Aperto "${resolved.filename}" (${resolved.posixPath}) — cartella "${resolved.mountedDirName}" attiva.`
+            ? `Aperto "${resolved.filename}" (${resolved.posixPath}) — ${resolved.mountedDirName}.`
             : `Aperto "${resolved.filename}" (${resolved.posixPath}).`
           : resolved.mountedDirName
-          ? `Opened "${resolved.filename}" (${resolved.posixPath}) — folder "${resolved.mountedDirName}" active.`
+          ? `Opened "${resolved.filename}" (${resolved.posixPath}) — ${resolved.mountedDirName}.`
           : `Opened "${resolved.filename}" (${resolved.posixPath}).`,
         'success'
       );
@@ -2017,6 +2032,24 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={() => {
+                      const target = pendingPosixBar;
+                      setInitialPosixModalPath(target.path);
+                      setInitialPosixModalAction(target.action);
+                      setIsPosixModalOpen(true);
+                    }}
+                    className="px-2 py-1 rounded bg-emerald-900/20 dark:bg-emerald-900/50 hover:bg-emerald-900/30 dark:hover:bg-emerald-800/70 text-emerald-900 dark:text-emerald-200 border border-emerald-500/40 text-[11px] font-semibold cursor-pointer transition-colors"
+                    title={
+                      lang === 'it'
+                        ? 'Attiva il Bridge Locale (127.0.0.1) per aprire e salvare qualsiasi file con :e / :w senza finestre grafiche'
+                        : 'Enable Local Bridge (127.0.0.1) to open and save any file with :e / :w with zero browser dialogs'
+                    }
+                  >
+                    {lang === 'it' ? 'Bridge Locale (:e diretto)' : 'Local Bridge (Direct :e)'}
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setPendingPosixBar(null)}
                     className="p-1 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer"
                     title={lang === 'it' ? 'Chiudi' : 'Dismiss'}
@@ -2399,12 +2432,16 @@ export default function App() {
                   setPendingPosixBar(null);
                   setFileSessionId(prev => prev + 1);
                   showToast(
-                    lang === 'it'
+                    resolved.isNewFile
+                      ? lang === 'it'
+                        ? `Nuovo file "${resolved.filename}" (${resolved.posixPath}) — usa :w per salvarlo su disco.`
+                        : `New file "${resolved.filename}" (${resolved.posixPath}) — use :w to save to disk.`
+                      : lang === 'it'
                       ? resolved.mountedDirName
-                        ? `Aperto "${resolved.filename}" (${resolved.posixPath}) — cartella "${resolved.mountedDirName}" attiva.`
+                        ? `Aperto "${resolved.filename}" (${resolved.posixPath}) — ${resolved.mountedDirName}.`
                         : `Aperto "${resolved.filename}" (${resolved.posixPath}).`
                       : resolved.mountedDirName
-                      ? `Opened "${resolved.filename}" (${resolved.posixPath}) — folder "${resolved.mountedDirName}" active.`
+                      ? `Opened "${resolved.filename}" (${resolved.posixPath}) — ${resolved.mountedDirName}.`
                       : `Opened "${resolved.filename}" (${resolved.posixPath}).`,
                     'info'
                   );
