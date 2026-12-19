@@ -36,7 +36,8 @@ import {
   Copy,
   Sparkles,
   Image as ImageIcon,
-  Terminal
+  Terminal,
+  WifiOff
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { FileFormat, FileData, TEMPLATES, getTemplates } from '../types';
@@ -81,6 +82,7 @@ interface ToolbarProps {
   onOpenAiAssistant?: () => void;
   onOpenPosixModal?: () => void;
   activePosixPath?: string | null;
+  isOnline?: boolean;
 }
 
 export function Toolbar({
@@ -120,7 +122,8 @@ export function Toolbar({
   setIsHeaderCollapsed,
   onOpenAiAssistant,
   onOpenPosixModal,
-  activePosixPath
+  activePosixPath,
+  isOnline = true
 }: ToolbarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [importMenuOpen, setImportMenuOpen] = useState<boolean>(false);
@@ -239,6 +242,17 @@ export function Toolbar({
             <span className="text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-gray-100 dark:bg-[#16181D] text-gray-600 dark:text-zinc-300 border border-gray-200 dark:border-[#2D2D2D] shrink-0">
               {format}
             </span>
+
+            {!isOnline && (
+              <span
+                id="header-offline-badge"
+                className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700/60 shrink-0"
+                title={lang === 'it' ? 'Modalità offline: editor, anteprime, export e POSIX Bridge attivi; servizi cloud disattivati.' : 'Offline mode: editor, previews, exports and POSIX Bridge active; cloud services disabled.'}
+              >
+                <WifiOff size={10} />
+                <span>Offline</span>
+              </span>
+            )}
           </div>
 
           {/* Action buttons on collapsed bar */}
@@ -310,6 +324,17 @@ export function Toolbar({
             >
               i
             </button>
+
+            {!isOnline && (
+              <span
+                id="header-offline-badge"
+                className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300/80 dark:border-amber-700/60 shrink-0"
+                title={lang === 'it' ? 'Modalità offline: editor, anteprime, export e POSIX Bridge attivi; servizi cloud disattivati.' : 'Offline mode: editor, previews, exports and POSIX Bridge active; cloud services disabled.'}
+              >
+                <WifiOff size={11} />
+                <span>Offline</span>
+              </span>
+            )}
           </div>
 
           {/* Compact Filename & Format Bar */}
@@ -380,9 +405,18 @@ export function Toolbar({
             {onOpenAiAssistant && (
               <button
                 type="button"
-                onClick={onOpenAiAssistant}
-                className="px-2 py-1.5 rounded-lg border border-emerald-500/40 bg-linear-to-r from-emerald-600 to-indigo-600 text-white font-bold text-xs flex items-center gap-1 shadow-xs active:scale-95 transition-all cursor-pointer"
-                title={lang === 'it' ? 'Assistente IA LiViA (Gemini™)' : 'LiViA AI Assistant (Gemini™)'}
+                onClick={isOnline ? onOpenAiAssistant : undefined}
+                disabled={!isOnline}
+                className={`px-2 py-1.5 rounded-lg border font-bold text-xs flex items-center gap-1 shadow-xs transition-all ${
+                  isOnline
+                    ? 'border-emerald-500/40 bg-linear-to-r from-emerald-600 to-indigo-600 text-white active:scale-95 cursor-pointer'
+                    : 'border-gray-300 dark:border-[#2D2D2D] bg-gray-200 dark:bg-[#1C2029] text-gray-500 dark:text-zinc-500 opacity-55 cursor-not-allowed'
+                }`}
+                title={
+                  isOnline
+                    ? (lang === 'it' ? 'Assistente IA LiViA (Gemini™)' : 'LiViA AI Assistant (Gemini™)')
+                    : (lang === 'it' ? 'Non disponibile offline (richiede connessione internet)' : 'Unavailable offline (requires internet connection)')
+                }
                 id="mobile-header-ai-btn"
               >
                 <Sparkles size={14} />
@@ -580,17 +614,28 @@ export function Toolbar({
 
                   <button
                     type="button"
+                    disabled={!isOnline}
                     onClick={() => {
+                      if (!isOnline) return;
                       setImportMenuOpen(false);
                       setMobileMenuOpen(false);
                       if (onOpenUrlImport) onOpenUrlImport();
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg text-left text-gray-800 dark:text-zinc-200 cursor-pointer font-bold"
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left font-bold ${
+                      isOnline
+                        ? 'hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-gray-800 dark:text-zinc-200 cursor-pointer'
+                        : 'opacity-45 cursor-not-allowed text-gray-500 dark:text-zinc-500'
+                    }`}
+                    title={!isOnline ? (lang === 'it' ? 'Non disponibile offline' : 'Unavailable offline') : undefined}
                   >
                     <Globe size={16} className="text-emerald-500 shrink-0" />
                     <div className="flex flex-col">
-                      <span className="font-bold">Import from URL</span>
-                      <span className="text-[11px] text-gray-400 dark:text-zinc-400 font-normal">{lang === 'it' ? 'Scarica da link diretto (.md, .txt)' : 'Download direct link (.md, .txt)'}</span>
+                      <span className="font-bold">Import from URL {!isOnline && '(Offline)'}</span>
+                      <span className="text-[11px] text-gray-400 dark:text-zinc-400 font-normal">
+                        {isOnline
+                          ? (lang === 'it' ? 'Scarica da link diretto (.md, .txt)' : 'Download direct link (.md, .txt)')
+                          : (lang === 'it' ? 'Richiede connessione internet' : 'Requires internet connection')}
+                      </span>
                     </div>
                   </button>
 
@@ -611,32 +656,54 @@ export function Toolbar({
                   </button>
                   <button
                     type="button"
+                    disabled={!isOnline}
                     onClick={() => {
+                      if (!isOnline) return;
                       setImportMenuOpen(false);
                       setMobileMenuOpen(false);
                       if (onOpenDrivePicker) onOpenDrivePicker();
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-lg text-left text-gray-800 dark:text-zinc-200 cursor-pointer font-bold"
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left font-bold ${
+                      isOnline
+                        ? 'hover:bg-blue-50 dark:hover:bg-blue-950/40 text-gray-800 dark:text-zinc-200 cursor-pointer'
+                        : 'opacity-45 cursor-not-allowed text-gray-500 dark:text-zinc-500'
+                    }`}
+                    title={!isOnline ? (lang === 'it' ? 'Non disponibile offline' : 'Unavailable offline') : undefined}
                   >
                     <Cloud size={16} className="text-blue-500 shrink-0" />
                     <div className="flex flex-col">
-                      <span className="font-bold">Import/tear from Google Drive™</span>
-                      <span className="text-[11px] text-gray-400 dark:text-zinc-400 font-normal">{lang === 'it' ? 'Esplora e seleziona file' : 'Browse and select file'}</span>
+                      <span className="font-bold">Import/tear from Google Drive™ {!isOnline && '(Offline)'}</span>
+                      <span className="text-[11px] text-gray-400 dark:text-zinc-400 font-normal">
+                        {isOnline
+                          ? (lang === 'it' ? 'Esplora e seleziona file' : 'Browse and select file')
+                          : (lang === 'it' ? 'Richiede connessione internet' : 'Requires internet connection')}
+                      </span>
                     </div>
                   </button>
                   <button
                     type="button"
+                    disabled={!isOnline}
                     onClick={() => {
+                      if (!isOnline) return;
                       setImportMenuOpen(false);
                       setMobileMenuOpen(false);
                       if (onOpenDocsPicker) onOpenDocsPicker();
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-lg text-left text-gray-800 dark:text-zinc-200 cursor-pointer font-bold"
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left font-bold ${
+                      isOnline
+                        ? 'hover:bg-blue-50 dark:hover:bg-blue-950/40 text-gray-800 dark:text-zinc-200 cursor-pointer'
+                        : 'opacity-45 cursor-not-allowed text-gray-500 dark:text-zinc-500'
+                    }`}
+                    title={!isOnline ? (lang === 'it' ? 'Non disponibile offline' : 'Unavailable offline') : undefined}
                   >
                     <FileText size={16} className="text-blue-600 shrink-0" />
                     <div className="flex flex-col">
-                      <span className="font-bold">Import/tear from Google Docs™</span>
-                      <span className="text-[11px] text-gray-400 dark:text-zinc-400 font-normal">{lang === 'it' ? 'Seleziona documento' : 'Select document'}</span>
+                      <span className="font-bold">Import/tear from Google Docs™ {!isOnline && '(Offline)'}</span>
+                      <span className="text-[11px] text-gray-400 dark:text-zinc-400 font-normal">
+                        {isOnline
+                          ? (lang === 'it' ? 'Seleziona documento' : 'Select document')
+                          : (lang === 'it' ? 'Richiede connessione internet' : 'Requires internet connection')}
+                      </span>
                     </div>
                   </button>
 
@@ -811,12 +878,22 @@ export function Toolbar({
             {onOpenAiAssistant && (
               <button
                 type="button"
+                disabled={!isOnline}
                 onClick={() => {
+                  if (!isOnline) return;
                   onOpenAiAssistant();
                   setMobileMenuOpen(false);
                 }}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-linear-to-r from-emerald-600 to-indigo-600 hover:from-emerald-500 hover:to-indigo-500 text-white text-xs transition-all cursor-pointer font-bold shadow-xs active:scale-95"
-                title={lang === 'it' ? 'Assistente IA LiViA (Google Gemini™)' : 'LiViA AI Assistant (Google Gemini™)'}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-all font-bold shadow-xs ${
+                  isOnline
+                    ? 'border-emerald-500/40 bg-linear-to-r from-emerald-600 to-indigo-600 hover:from-emerald-500 hover:to-indigo-500 text-white cursor-pointer active:scale-95'
+                    : 'border-gray-300 dark:border-[#2D2D2D] bg-gray-200 dark:bg-[#1C2029] text-gray-500 dark:text-zinc-500 opacity-55 cursor-not-allowed'
+                }`}
+                title={
+                  isOnline
+                    ? (lang === 'it' ? 'Assistente IA LiViA (Google Gemini™)' : 'LiViA AI Assistant (Google Gemini™)')
+                    : (lang === 'it' ? 'Assistente IA non disponibile offline (richiede connessione internet)' : 'AI Assistant unavailable offline (requires internet connection)')
+                }
                 id="toggle-ai-assistant-btn"
               >
                 <Sparkles size={14} />

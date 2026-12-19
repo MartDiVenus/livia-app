@@ -15,6 +15,9 @@ const GOOGLE_CLIENT_ID = firebaseConfig.oAuthClientId || '769681664076-3ebt1mbs4
 function loadGsiScript(): Promise<void> {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined') return resolve();
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return reject(new Error("Modalità offline: Google Drive richiede connessione internet."));
+    }
     if ((window as any).google?.accounts?.oauth2) return resolve();
 
     const existing = document.getElementById('gsi-client-script');
@@ -26,12 +29,15 @@ function loadGsiScript(): Promise<void> {
     script.async = true;
     script.defer = true;
     script.onload = () => resolve();
-    script.onerror = (e) => reject(new Error("Impossibile caricare il modulo Google Identity Services."));
+    script.onerror = () => reject(new Error("Impossibile caricare il modulo Google Identity Services."));
     document.head.appendChild(script);
   });
 }
 
 function getUserInfo(token: string): Promise<User> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return Promise.resolve({ displayName: 'Utente Google (Offline)', email: null });
+  }
   return fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
     headers: { Authorization: `Bearer ${token}` }
   })
@@ -47,6 +53,12 @@ export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
+  // Never issue network OAuth profile requests while offline
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (onAuthFailure) onAuthFailure();
+    return () => {};
+  }
+
   // Try to restore from sessionStorage
   if (typeof window !== 'undefined') {
     const savedToken = sessionStorage.getItem('livia_drive_access_token');
@@ -85,6 +97,9 @@ export const initAuth = (
 
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string } | null> => {
   if (typeof window === 'undefined') return null;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    throw new Error("Modalità offline: Google Drive richiede connessione internet.");
+  }
   
   await loadGsiScript();
   const google = (window as any).google;

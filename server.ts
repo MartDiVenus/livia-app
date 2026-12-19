@@ -19,48 +19,69 @@ async function startServer() {
     return new GoogleGenAI({ apiKey, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
   }
 
+  function resolveServerModelsToTry(modelTier?: string): string[] {
+    const rawTier = (modelTier || 'gemini-helium').trim().toLowerCase().replace(/^models\//, '');
+    if (
+      !rawTier ||
+      rawTier === 'helium' ||
+      rawTier === 'elio' ||
+      rawTier === 'gemini-helium' ||
+      rawTier === 'gemini-elio' ||
+      rawTier === 'hydrogen' ||
+      rawTier === 'gemini-4-hydrogen' ||
+      rawTier === '4-hydrogen' ||
+      rawTier === 'flash' ||
+      rawTier === '4' ||
+      rawTier === '4.0' ||
+      rawTier === 'gemini-pro' ||
+      rawTier.startsWith('gemini-1.0') ||
+      rawTier.startsWith('gemini-1.5') ||
+      rawTier.startsWith('gemini-2.0') ||
+      rawTier.includes('3.8') ||
+      rawTier.includes('3.7')
+    ) {
+      return ['gemini-helium'];
+    }
+    if (
+      rawTier === 'carbon' ||
+      rawTier === 'gemini-4-carbon' ||
+      rawTier === '4-carbon' ||
+      rawTier === 'argon' ||
+      rawTier === 'gemini-4-argon' ||
+      rawTier === '4-argon'
+    ) {
+      return ['gemini-4-carbon', 'gemini-4-neon', 'gemini-helium'];
+    }
+    if (
+      rawTier === 'neon' ||
+      rawTier === 'gemini-4-neon' ||
+      rawTier === '4-neon' ||
+      rawTier === 'pro' ||
+      rawTier === 'pro-thinking' ||
+      rawTier.includes('3.1-pro')
+    ) {
+      return ['gemini-4-neon', 'gemini-helium'];
+    }
+    if (
+      rawTier === 'lite' ||
+      rawTier === 'flash-lite' ||
+      rawTier === '3.5-flash-lite' ||
+      rawTier === 'gemini-3.5-flash-lite'
+    ) {
+      return ['gemini-3.5-flash-lite', 'gemini-helium'];
+    }
+    if (/^[a-z0-9][a-z0-9._-]{1,79}$/.test(rawTier)) {
+      return [rawTier, 'gemini-helium'];
+    }
+    return ['gemini-helium'];
+  }
+
   // API Route for Gemini AI operations (translation, content prompting, latin generation, ping)
   app.post("/api/gemini/generate", async (req, res) => {
     const { action, text, targetLanguage, prompt, theme, modelTier, userApiKey, systemInstruction } = req.body;
 
     async function generateWithModelFallback(contents: string, sysInst?: string, configOverrides: any = {}): Promise<any> {
-      // Normalize tier (supporting Gemini 4 Hydrogen/Neon/Carbon and backward-compatible legacy aliases)
-      const rawTier = (modelTier || 'hydrogen').trim().toLowerCase();
-      let modelsToTry: string[] = ["gemini-4-hydrogen"];
-      if (
-        rawTier === 'carbon' ||
-        rawTier === 'gemini-4-carbon' ||
-        rawTier === '4-carbon' ||
-        rawTier === 'argon' ||
-        rawTier === 'gemini-4-argon' ||
-        rawTier === '4-argon'
-      ) {
-        modelsToTry = ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"];
-      } else if (
-        rawTier === 'neon' ||
-        rawTier === 'gemini-4-neon' ||
-        rawTier === '4-neon' ||
-        rawTier === 'pro' ||
-        rawTier === 'pro-thinking' ||
-        rawTier.includes('3.1-pro')
-      ) {
-        modelsToTry = ["gemini-4-neon", "gemini-4-hydrogen"];
-      } else if (
-        rawTier === 'hydrogen' ||
-        rawTier === 'gemini-4-hydrogen' ||
-        rawTier === '4-hydrogen' ||
-        rawTier === 'flash' ||
-        rawTier === 'flash-lite' ||
-        rawTier.includes('3.8') ||
-        rawTier.includes('3.7') ||
-        rawTier.includes('2.5') ||
-        rawTier.includes('2.0') ||
-        rawTier.includes('1.5')
-      ) {
-        modelsToTry = ["gemini-4-hydrogen"];
-      } else if (rawTier.startsWith('gemini-')) {
-        modelsToTry = [rawTier, "gemini-4-hydrogen"];
-      }
+      const modelsToTry = resolveServerModelsToTry(typeof modelTier === 'string' ? modelTier : undefined);
       
       const clientsToTry: { client: any; isCustom: boolean }[] = [];
       if (userApiKey && userApiKey.trim() !== "") {
@@ -99,8 +120,8 @@ async function startServer() {
       }
 
       if (action === "translate") {
-        const { res: response } = await generateWithModelFallback(`Translate the following text into ${targetLanguage || "Italian"}. Return ONLY the translated text. Maintain the original formatting, line breaks, and style as much as possible. Do not add any conversational intro/outro or explanations.\n\nText to translate:\n${text}`, systemInstruction);
-        return res.json({ result: response.text });
+        const { res: response, usedModel } = await generateWithModelFallback(`Translate the following text into ${targetLanguage || "Italian"}. Return ONLY the translated text. Maintain the original formatting, line breaks, and style as much as possible. Do not add any conversational intro/outro or explanations.\n\nText to translate:\n${text}`, systemInstruction);
+        return res.json({ result: response.text, model: usedModel });
       }
 
       if (action === "prompt") {
@@ -110,14 +131,14 @@ If the instruction asks to rewrite, edit, clean, summarize, or refactor, return 
 If the instruction is a question or request for information, output the answer cleanly formatted. 
 Do not add meta-commentary unless requested.${text ? `\n\nOriginal text:\n${text}` : ''}`;
         
-        const { res: response } = await generateWithModelFallback(promptString, systemInstruction);
-        return res.json({ result: response.text });
+        const { res: response, usedModel } = await generateWithModelFallback(promptString, systemInstruction);
+        return res.json({ result: response.text, model: usedModel });
       }
 
       if (action === "latin") {
         const searchTheme = theme && theme.trim() !== 'random' ? `themed around "${theme}"` : "completely random";
         const seed = Math.floor(Math.random() * 1000000);
-        const { res: response } = await generateWithModelFallback(`Provide a famous or elegant Latin locution/phrase ${searchTheme}. 
+        const { res: response, usedModel } = await generateWithModelFallback(`Provide a famous or elegant Latin locution/phrase ${searchTheme}. 
 This is random execution #${seed}. Please avoid the most common mainstream ones (like Carpe Diem, Veni Vidi Vici, or Alea Iacta Est) unless specifically requested. Choose something highly unique, profound, or rare from Latin literature, law, or philosophy.
 
 Return the output in Italian, formatted exactly as a clean block of lines as follows:
@@ -126,7 +147,7 @@ Line 2: The Italian translation (e.g., "La fortuna aiuta gli audaci")
 Line 3: Elegant, short context, historical origin, or philosophical commentary (max 2 sentences).
 
 Make sure the response contains ONLY these three lines of clean text, with no extra markdown formatting, asterisks, or prefix tags (like "Line 1:"). Just the lines of text.`, systemInstruction);
-        return res.json({ result: response.text });
+        return res.json({ result: response.text, model: usedModel });
       }
 
       return res.status(400).json({ error: "Azione non supportata." });
@@ -160,7 +181,7 @@ Make sure the response contains ONLY these three lines of clean text, with no ex
         }
       } else if (errMsg.includes("429") || errMsg.includes("RESOURCE_EXHAUSTED") || errMsg.includes("prepayment credits") || errMsg.includes("Quota") || errMsg.includes("quota")) {
         if (userApiKey && userApiKey.trim() !== "") {
-          errMsg = "Quota/Limite di frequenza raggiunto per la tua API Key personale su Google AI Studio. Attendi circa 30-60 secondi prima della prossima richiesta o passa al modello 4.0 Hydrogen.";
+          errMsg = "Quota/Limite di frequenza raggiunto per la tua API Key personale su Google AI Studio. Attendi circa 30-60 secondi prima della prossima richiesta o passa al modello Gemini Helium (Elio).";
         } else {
           errMsg = "Quota Gemini API esaurita per la chiave di sistema condivisa. Inserisci la tua API Key personale nelle Impostazioni dell'editor (icona ingranaggio) per procedere senza limiti.";
         }
@@ -176,9 +197,45 @@ Make sure the response contains ONLY these three lines of clean text, with no ex
     }
   });
 
+  // Dynamic Gemini models discovery route (queries Google Gemini API models.list)
+  async function handleListGeminiModels(userApiKey: string | undefined, res: express.Response) {
+    try {
+      const client = getGeminiClient(userApiKey);
+      const pager: any = await client.models.list({ config: { pageSize: 100 } });
+      const models: any[] = [];
+      let count = 0;
+      for await (const m of pager) {
+        models.push({
+          name: m?.name,
+          displayName: m?.displayName,
+          description: m?.description,
+          supportedActions: m?.supportedActions,
+        });
+        count++;
+        if (count >= 200) break;
+      }
+      return res.json({ ok: true, models });
+    } catch (err: any) {
+      return res.status(500).json({
+        ok: false,
+        error: err?.message || "Impossibile elencare i modelli Gemini disponibili.",
+      });
+    }
+  }
+
+  app.get("/api/gemini/models", async (_req, res) => {
+    return handleListGeminiModels(undefined, res);
+  });
+
+  app.post("/api/gemini/models", async (req, res) => {
+    const userApiKey = typeof req.body?.userApiKey === 'string' ? req.body.userApiKey.trim() : undefined;
+    return handleListGeminiModels(userApiKey, res);
+  });
+
   // Diagnostic health check for Gemini API status and active configuration
   app.get("/api/gemini/status", async (req, res) => {
     const userApiKey = typeof req.query.key === 'string' ? req.query.key.trim() : undefined;
+    const requestedModel = typeof req.query.model === 'string' ? req.query.model.trim() : undefined;
     const hasSystemKey = !!(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== '');
     const hasCustomKey = !!(userApiKey && userApiKey !== '');
 
@@ -194,8 +251,9 @@ Make sure the response contains ONLY these three lines of clean text, with no ex
     try {
       const apiKeyToTest = hasCustomKey ? userApiKey : process.env.GEMINI_API_KEY;
       const client = new GoogleGenAI({ apiKey: apiKeyToTest!, httpOptions: { headers: { 'User-Agent': 'aistudio-build' } } });
-      const testModels = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"];
-      let activeModel = "gemini-4-hydrogen";
+      const preferred = resolveServerModelsToTry(requestedModel);
+      const testModels = Array.from(new Set([...preferred, "gemini-helium", "gemini-4-neon", "gemini-4-carbon"]));
+      let activeModel = testModels[0];
       let succeeded = false;
       let lastErr: any = null;
 
@@ -218,6 +276,7 @@ Make sure the response contains ONLY these three lines of clean text, with no ex
         return res.json({
           ok: true,
           model: activeModel,
+          modelTier: activeModel === 'gemini-helium' ? 'free' : 'custom',
           hasSystemKey,
           hasCustomKey,
           keySource: hasCustomKey ? 'custom' : 'system'

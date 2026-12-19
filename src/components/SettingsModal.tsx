@@ -4,7 +4,20 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { testGeminiConnection, AiModelTier, normalizeAiModelTier } from '../utils/geminiClient';
+import {
+  testGeminiConnection,
+  AiModelTier,
+  DEFAULT_GEMINI_MODEL_ID,
+  GeminiModelOption,
+  normalizeAiModelTier,
+  getAvailableGeminiModels,
+  fetchLiveGeminiModels,
+  saveCustomGeminiModel,
+  removeCustomGeminiModel,
+  setActiveGeminiModel,
+  getAiModelDisplayName,
+  getLastModelsSyncTime,
+} from '../utils/geminiClient';
 import { 
   X, 
   Key, 
@@ -23,8 +36,11 @@ import {
   AlertCircle,
   CheckCircle2,
   Zap,
-  Cpu
+  Cpu,
+  Plus,
+  WifiOff
 } from 'lucide-react';
+import { PWAInstallSection } from './PWAInstallSection';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -39,6 +55,10 @@ interface SettingsModalProps {
   editorFontSize: number;
   setEditorFontSize: (val: number) => void;
   showToast: (msg: string, type: 'success' | 'info' | 'error') => void;
+  isOnline?: boolean;
+  isOfflineReady?: boolean;
+  needPwaRefresh?: boolean;
+  onApplyPwaUpdate?: () => void;
 }
 
 export function SettingsModal({
@@ -54,10 +74,18 @@ export function SettingsModal({
   setEditorFontSize,
   onOpenAiProfilesModal,
   showToast,
+  isOnline = true,
+  isOfflineReady = false,
+  needPwaRefresh = false,
+  onApplyPwaUpdate,
 }: SettingsModalProps) {
   const [apiKeyInput, setApiKeyInput] = useState<string>('');
   const [showApiKey, setShowApiKey] = useState<boolean>(false);
-  const [defaultModel, setDefaultModel] = useState<AiModelTier>('hydrogen');
+  const [defaultModel, setDefaultModel] = useState<AiModelTier>(DEFAULT_GEMINI_MODEL_ID);
+  const [availableModels, setAvailableModels] = useState<GeminiModelOption[]>(() => getAvailableGeminiModels());
+  const [isSyncingModels, setIsSyncingModels] = useState(false);
+  const [lastSyncAt, setLastSyncAt] = useState<number | null>(() => getLastModelsSyncTime());
+  const [customModelInput, setCustomModelInput] = useState('');
   const [activeTab, setActiveTab] = useState<'ai' | 'editor' | 'misc'>('ai');
   const [isTestingKey, setIsTestingKey] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string; isCloudDisabled?: boolean } | null>(null);
@@ -69,14 +97,14 @@ export function SettingsModal({
     try {
       const keyToTest = apiKeyInput.trim();
       const start = Date.now();
-      const data = await testGeminiConnection(keyToTest, lang);
+      const data = await testGeminiConnection(keyToTest, lang, defaultModel);
       const elapsed = Date.now() - start;
       if (data.ok) {
         setTestResult({
           ok: true,
           message: lang === 'it' 
-            ? `API Operativa (${elapsed}ms)! Modello attivo: ${data.model} (Tier: ${data.modelTier})`
-            : `API Working (${elapsed}ms)! Active model: ${data.model} (Tier: ${data.modelTier})`
+            ? `API Operativa (${elapsed}ms)! Modello attivo: ${data.model}`
+            : `API Working (${elapsed}ms)! Active model: ${data.model}`
         });
       } else {
         setTestResult({
@@ -99,15 +127,38 @@ export function SettingsModal({
     if (isOpen && typeof window !== 'undefined') {
       const savedKey = localStorage.getItem('livia_custom_gemini_key') || '';
       setApiKeyInput(savedKey);
-      const rawModel = localStorage.getItem('livia_gemini_model') || localStorage.getItem('livia_default_model') || 'hydrogen';
+      const rawModel = localStorage.getItem('livia_gemini_model') || localStorage.getItem('livia_default_model') || DEFAULT_GEMINI_MODEL_ID;
       const sanitizedModel = normalizeAiModelTier(rawModel);
       if (rawModel !== sanitizedModel) {
         localStorage.setItem('livia_gemini_model', sanitizedModel);
         localStorage.setItem('livia_default_model', sanitizedModel);
       }
       setDefaultModel(sanitizedModel);
+      setAvailableModels(getAvailableGeminiModels(sanitizedModel));
+      setLastSyncAt(getLastModelsSyncTime());
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onModelsUpdated = () => {
+      const current = normalizeAiModelTier(localStorage.getItem('livia_gemini_model'));
+      setAvailableModels(getAvailableGeminiModels(current));
+      setLastSyncAt(getLastModelsSyncTime());
+    };
+    const onModelChanged = (e: Event) => {
+      const ev = e as CustomEvent<{ model?: string }>;
+      const m = normalizeAiModelTier(ev.detail?.model || localStorage.getItem('livia_gemini_model'));
+      setDefaultModel(m);
+      setAvailableModels(getAvailableGeminiModels(m));
+    };
+    window.addEventListener('livia-models-updated', onModelsUpdated);
+    window.addEventListener('livia-model-changed', onModelChanged);
+    return () => {
+      window.removeEventListener('livia-models-updated', onModelsUpdated);
+      window.removeEventListener('livia-model-changed', onModelChanged);
+    };
+  }, []);
 
   if (!isOpen) return null;
 
@@ -148,20 +199,75 @@ export function SettingsModal({
   };
 
   const handleModelChange = (model: AiModelTier) => {
-    setDefaultModel(model);
-    localStorage.setItem('livia_default_model', model);
-    localStorage.setItem('livia_gemini_model', model);
-    window.dispatchEvent(new CustomEvent('livia-model-changed', { detail: { model } }));
-    const label =
-      model === 'carbon'
-        ? '4.0 Carbon (gemini-4-carbon)'
-        : model === 'neon'
-        ? '4.0 Neon (gemini-4-neon)'
-        : '4.0 Hydrogen (gemini-4-hydrogen)';
+    const normalized = setActiveGeminiModel(model, true);
+    setDefaultModel(normalized);
+    setAvailableModels(getAvailableGeminiModels(normalized));
+    const label = getAiModelDisplayName(normalized);
     showToast(
       lang === 'it'
-        ? `Modello AI predefinito impostato su Gemini ${label}`
-        : `Default AI model set to Gemini ${label}`,
+        ? `Modello AI predefinito impostato su ${label}`
+        : `Default AI model set to ${label}`,
+      'info'
+    );
+  };
+
+  const handleSyncModelsFromApi = async () => {
+    setIsSyncingModels(true);
+    try {
+      const keyToUse = apiKeyInput.trim() || undefined;
+      const result = await fetchLiveGeminiModels(keyToUse, lang);
+      if (result.ok) {
+        setAvailableModels(result.models);
+        setLastSyncAt(getLastModelsSyncTime());
+        showToast(
+          lang === 'it'
+            ? `Catalogo aggiornato da Gemini API: ${result.apiCount} modelli compatibili trovati.`
+            : `Catalog synced from Gemini API: ${result.apiCount} compatible models found.`,
+          'success'
+        );
+      } else {
+        showToast(
+          result.error || (lang === 'it' ? 'Impossibile aggiornare i modelli da API.' : 'Failed to refresh models from API.'),
+          'error'
+        );
+      }
+    } finally {
+      setIsSyncingModels(false);
+    }
+  };
+
+  const handleAddCustomModel = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const raw = customModelInput.trim();
+    if (!raw) return;
+    const saved = saveCustomGeminiModel(raw);
+    if (!saved.ok || !saved.model) {
+      showToast(
+        saved.error || (lang === 'it' ? 'ID modello non valido.' : 'Invalid model ID.'),
+        'error'
+      );
+      return;
+    }
+    const active = setActiveGeminiModel(saved.model.id, false);
+    setDefaultModel(active);
+    setAvailableModels(getAvailableGeminiModels(active));
+    setCustomModelInput('');
+    showToast(
+      lang === 'it'
+        ? `Modello personalizzato attivato: ${getAiModelDisplayName(active)}`
+        : `Custom model activated: ${getAiModelDisplayName(active)}`,
+      'success'
+    );
+  };
+
+  const handleRemoveCustomModel = (modelId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    removeCustomGeminiModel(modelId);
+    const active = normalizeAiModelTier(localStorage.getItem('livia_gemini_model'));
+    setDefaultModel(active);
+    setAvailableModels(getAvailableGeminiModels(active));
+    showToast(
+      lang === 'it' ? `Modello "${modelId}" rimosso.` : `Model "${modelId}" removed.`,
       'info'
     );
   };
@@ -307,9 +413,13 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={handleTestKey}
-                      disabled={isTestingKey}
-                      className="px-3 py-2 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 text-xs font-bold rounded-xl transition-colors cursor-pointer flex items-center gap-1 border border-indigo-200 dark:border-indigo-800/40"
-                      title={lang === 'it' ? 'Verifica connessione con Gemini API' : 'Test connection with Gemini API'}
+                      disabled={isTestingKey || !isOnline}
+                      className="px-3 py-2 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-bold rounded-xl transition-colors cursor-pointer flex items-center gap-1 border border-indigo-200 dark:border-indigo-800/40"
+                      title={
+                        !isOnline
+                          ? (lang === 'it' ? 'Modalità offline: test API non disponibile senza connessione' : 'Offline mode: API test unavailable without connection')
+                          : (lang === 'it' ? 'Verifica connessione con Gemini API' : 'Test connection with Gemini API')
+                      }
                     >
                       <RefreshCw size={12} className={isTestingKey ? "animate-spin" : ""} />
                       <span>{isTestingKey ? (lang === 'it' ? 'Test...' : 'Testing...') : (lang === 'it' ? 'Test API' : 'Test API')}</span>
@@ -381,64 +491,137 @@ export function SettingsModal({
                 </div>
               </div>
 
-              {/* Gemini Model */}
+              {/* Gemini Model (Dynamic + Custom ID) */}
               <div className="bg-amber-500/5 border border-amber-500/20 rounded-xl p-3.5 space-y-3">
-                <h3 className="font-bold text-amber-800 dark:text-amber-400 flex items-center gap-1.5 text-xs">
-                  <Sparkles size={14} className="text-amber-500" />
-                  <span>{lang === 'it' ? 'Modello Gemini di Default' : 'Default Gemini Model'}</span>
-                </h3>
-                <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h3 className="font-bold text-amber-800 dark:text-amber-400 flex items-center gap-1.5 text-xs">
+                      <Sparkles size={14} className="text-amber-500" />
+                      <span>{lang === 'it' ? 'Modelli Gemini (Aggiornamento Dinamico)' : 'Gemini Models (Dynamic Registry)'}</span>
+                    </h3>
+                    {lastSyncAt && (
+                      <p className="text-[10px] text-gray-500 dark:text-zinc-400 mt-0.5">
+                        {lang === 'it' ? 'Ultimo sync API: ' : 'Last API sync: '}
+                        {new Date(lastSyncAt).toLocaleString()}
+                      </p>
+                    )}
+                  </div>
                   <button
-                    onClick={() => handleModelChange('hydrogen')}
-                    className={`p-2.5 rounded-xl text-left border transition-all cursor-pointer ${
-                      defaultModel === 'hydrogen'
-                        ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-700/60'
-                        : 'bg-white dark:bg-[#0D0F12] border-gray-200 dark:border-[#2D2D2D] hover:bg-gray-50 dark:hover:bg-zinc-800'
-                    }`}
+                    type="button"
+                    onClick={handleSyncModelsFromApi}
+                    disabled={isSyncingModels || !isOnline}
+                    className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-500 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[10px] font-bold rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 shadow-2xs"
+                    title={
+                      !isOnline
+                        ? (lang === 'it' ? 'Modalità offline: sincronizzazione modelli disponibile solo online' : 'Offline mode: model sync requires internet connection')
+                        : (lang === 'it' ? 'Interroga Google Gemini API per scoprire automaticamente i nuovi modelli' : 'Query Google Gemini API to discover new models automatically')
+                    }
+                    id="settings-sync-models-btn"
                   >
-                    <div className="flex items-center justify-between font-bold text-gray-900 dark:text-zinc-100 text-xs">
-                      <span>⚡ 4.0 Hydrogen (Consigliato / Free Tier)</span>
-                      {defaultModel === 'hydrogen' && <Check size={14} className="text-emerald-600 dark:text-emerald-400" />}
-                    </div>
-                    <p className="text-[10px] text-gray-500 dark:text-zinc-400 mt-0.5">
-                      {lang === 'it' ? 'Massimo equilibrio tra velocità, qualità e quota gratuita (gemini-4-hydrogen).' : 'Optimal balance between speed, quality, and free quota (gemini-4-hydrogen).'}
-                    </p>
-                  </button>
-
-                  <button
-                    onClick={() => handleModelChange('neon')}
-                    className={`p-2.5 rounded-xl text-left border transition-all cursor-pointer ${
-                      defaultModel === 'neon'
-                        ? 'bg-indigo-50 dark:bg-indigo-950/30 border-indigo-400 dark:border-indigo-700/60'
-                        : 'bg-white dark:bg-[#0D0F12] border-gray-200 dark:border-[#2D2D2D] hover:bg-gray-50 dark:hover:bg-zinc-800'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between font-bold text-gray-900 dark:text-zinc-100 text-xs">
-                      <span>🧠 4.0 Neon (Avanzato / Codice)</span>
-                      {defaultModel === 'neon' && <Check size={14} className="text-indigo-600 dark:text-indigo-400" />}
-                    </div>
-                    <p className="text-[10px] text-gray-500 dark:text-zinc-400 mt-0.5">
-                      {lang === 'it' ? 'Testi complessi, codice e analisi STEM avanzata (gemini-4-neon).' : 'Complex text, coding, and advanced STEM analysis (gemini-4-neon).'}
-                    </p>
-                  </button>
-
-                  <button
-                    onClick={() => handleModelChange('carbon')}
-                    className={`p-2.5 rounded-xl text-left border transition-all cursor-pointer ${
-                      defaultModel === 'carbon'
-                        ? 'bg-amber-100 dark:bg-amber-900/30 border-amber-400 dark:border-amber-700/60'
-                        : 'bg-white dark:bg-[#0D0F12] border-gray-200 dark:border-[#2D2D2D] hover:bg-gray-50 dark:hover:bg-zinc-800'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between font-bold text-gray-900 dark:text-zinc-100 text-xs">
-                      <span>🔥 4.0 Carbon (Top / Ragionamento Profondo)</span>
-                      {defaultModel === 'carbon' && <Check size={14} className="text-amber-600 dark:text-amber-400" />}
-                    </div>
-                    <p className="text-[10px] text-gray-500 dark:text-zinc-400 mt-0.5">
-                      {lang === 'it' ? 'Modello ammiraglia per ragionamento profondo, architettura e debugging (gemini-4-carbon).' : 'Flagship model for deep reasoning, architecture, and complex debugging (gemini-4-carbon).'}
-                    </p>
+                    {!isOnline ? <WifiOff size={11} /> : <RefreshCw size={11} className={isSyncingModels ? 'animate-spin' : ''} />}
+                    <span>
+                      {!isOnline
+                        ? 'Offline'
+                        : isSyncingModels
+                          ? (lang === 'it' ? 'Aggiornamento...' : 'Syncing...')
+                          : (lang === 'it' ? 'Aggiorna da API' : 'Refresh from API')}
+                    </span>
                   </button>
                 </div>
+
+                {/* Add/use any future custom Gemini model ID directly without touching code */}
+                <form onSubmit={handleAddCustomModel} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={customModelInput}
+                    onChange={(e) => setCustomModelInput(e.target.value)}
+                    placeholder={lang === 'it' ? 'ID modello (es. gemini-helium, gemini-5-flash...)' : 'Custom model ID (e.g. gemini-helium, gemini-5-flash...)'}
+                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0D0F12] border border-gray-300 dark:border-[#2D2D2D] text-gray-900 dark:text-zinc-100 font-mono text-[11px] focus:ring-2 focus:ring-amber-500 focus:outline-hidden"
+                    id="settings-custom-model-input"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!customModelInput.trim()}
+                    className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-bold rounded-lg transition-colors cursor-pointer flex items-center gap-1 shrink-0"
+                    id="settings-add-custom-model-btn"
+                  >
+                    <Plus size={12} />
+                    <span>{lang === 'it' ? 'Usa' : 'Use'}</span>
+                  </button>
+                </form>
+
+                <div className="flex flex-col gap-2 max-h-64 overflow-y-auto pr-0.5">
+                  {availableModels.map((m) => {
+                    const isSelected = defaultModel === m.id;
+                    const activeCardClass =
+                      m.id === 'gemini-helium'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-400 dark:border-emerald-700/60'
+                        : m.id === 'gemini-4-neon'
+                          ? 'bg-indigo-50 dark:bg-indigo-950/30 border-indigo-400 dark:border-indigo-700/60'
+                          : 'bg-amber-100 dark:bg-amber-900/30 border-amber-400 dark:border-amber-700/60';
+                    return (
+                      <div
+                        key={m.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => handleModelChange(m.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleModelChange(m.id);
+                          }
+                        }}
+                        className={`p-2.5 rounded-xl text-left border transition-all cursor-pointer ${
+                          isSelected
+                            ? activeCardClass
+                            : 'bg-white dark:bg-[#0D0F12] border-gray-200 dark:border-[#2D2D2D] hover:bg-gray-50 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 font-bold text-gray-900 dark:text-zinc-100 text-xs">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                            <span className="truncate">{m.label}</span>
+                            <span className="font-mono text-[10px] font-normal text-gray-500 dark:text-zinc-400">
+                              ({m.id})
+                            </span>
+                            {m.source === 'api' && (
+                              <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300">
+                                API
+                              </span>
+                            )}
+                            {m.source === 'custom' && (
+                              <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950/50 text-purple-700 dark:text-purple-300">
+                                Custom
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {m.source === 'custom' && (
+                              <button
+                                type="button"
+                                onClick={(e) => handleRemoveCustomModel(m.id, e)}
+                                className="p-1 rounded text-red-500 hover:bg-red-100 dark:hover:bg-red-950/40 cursor-pointer"
+                                title={lang === 'it' ? 'Rimuovi modello personalizzato' : 'Remove custom model'}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                            {isSelected && <Check size={14} className="text-emerald-600 dark:text-emerald-400" />}
+                          </div>
+                        </div>
+                        {(lang === 'it' ? m.descriptionIt : m.descriptionEn) && (
+                          <p className="text-[10px] text-gray-500 dark:text-zinc-400 mt-0.5 line-clamp-2">
+                            {lang === 'it' ? m.descriptionIt : m.descriptionEn}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] text-gray-500 dark:text-zinc-400">
+                  {lang === 'it'
+                    ? 'Puoi anche cambiare modello da Vim con :gem model <id> (es. :gem model gemini-helium), aggiornare con :gem models refresh oppure impostarlo in .lvarc (set model=<id>).'
+                    : 'You can also switch models from Vim via :gem model <id> (e.g. :gem model gemini-helium), sync with :gem models refresh, or set it in .lvarc (set model=<id>).'}
+                </p>
               </div>
 
             </div>
@@ -549,6 +732,15 @@ export function SettingsModal({
                   </button>
                 </div>
               </div>
+
+              {/* Modalità Offline & Installazione Web App (PWA) */}
+              <PWAInstallSection
+                lang={lang}
+                isOnline={isOnline}
+                isOfflineReady={isOfflineReady}
+                needRefresh={needPwaRefresh}
+                onApplyUpdate={onApplyPwaUpdate}
+              />
 
               {/* Workspace SDK */}
               <div className="bg-emerald-500/5 border border-emerald-500/20 rounded-xl p-3.5 space-y-2">

@@ -1,8 +1,18 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Sparkles, X, Languages, BookOpen, Send, Check, Settings, Bot, ArrowRight, Loader2, AlertCircle, Quote, Zap, Cpu, RefreshCw, ExternalLink, Key, CheckCircle2, GripHorizontal } from 'lucide-react';
-import { testGeminiConnection, AiModelTier, normalizeAiModelTier } from '../utils/geminiClient';
+import { Sparkles, X, Languages, BookOpen, Send, Check, Settings, Bot, ArrowRight, Loader2, AlertCircle, Quote, Zap, Cpu, RefreshCw, ExternalLink, Key, CheckCircle2, GripHorizontal, WifiOff } from 'lucide-react';
+import {
+  testGeminiConnection,
+  AiModelTier,
+  DEFAULT_GEMINI_MODEL_ID,
+  GeminiModelOption,
+  normalizeAiModelTier,
+  getAvailableGeminiModels,
+  fetchLiveGeminiModels,
+  setActiveGeminiModel,
+} from '../utils/geminiClient';
 import { AiProfile } from '../types';
+import { useOnlineStatus } from '../hooks/useOfflinePwa';
 
 export interface AiAssistantModalProps {
   isOpen: boolean;
@@ -49,6 +59,7 @@ export function AiAssistantModal({
   const [targetMode, setTargetMode] = useState<'selection' | 'document' | 'cursor'>(
     hasSelection ? 'selection' : 'cursor'
   );
+  const isOnline = useOnlineStatus();
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -57,8 +68,12 @@ export function AiAssistantModal({
     if (typeof window !== 'undefined') {
       return normalizeAiModelTier(localStorage.getItem('livia_gemini_model'));
     }
-    return externalModel || 'hydrogen';
+    return externalModel || DEFAULT_GEMINI_MODEL_ID;
   });
+  const [availableModels, setAvailableModels] = useState<GeminiModelOption[]>(() =>
+    getAvailableGeminiModels(externalModel)
+  );
+  const [isSyncingModels, setIsSyncingModels] = useState(false);
 
   // Diagnostic state
   const [isTestingConnection, setIsTestingConnection] = useState(false);
@@ -122,6 +137,7 @@ export function AiAssistantModal({
         const normalized = normalizeAiModelTier(localStorage.getItem('livia_gemini_model'));
         setModel(normalized);
         localStorage.setItem('livia_gemini_model', normalized);
+        setAvailableModels(getAvailableGeminiModels(normalized));
         const key = localStorage.getItem('livia_custom_gemini_key');
         setHasCustomKey(!!(key && key.trim().length > 0));
       }
@@ -133,26 +149,82 @@ export function AiAssistantModal({
     }
   }, [isOpen, hasSelection]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onModelsUpdated = () => {
+      const current = normalizeAiModelTier(localStorage.getItem('livia_gemini_model'));
+      setAvailableModels(getAvailableGeminiModels(current));
+    };
+    const onModelChanged = (e: Event) => {
+      const ev = e as CustomEvent<{ model?: string }>;
+      const m = normalizeAiModelTier(ev.detail?.model || localStorage.getItem('livia_gemini_model'));
+      setModel(m);
+      setAvailableModels(getAvailableGeminiModels(m));
+    };
+    window.addEventListener('livia-models-updated', onModelsUpdated);
+    window.addEventListener('livia-model-changed', onModelChanged);
+    return () => {
+      window.removeEventListener('livia-models-updated', onModelsUpdated);
+      window.removeEventListener('livia-model-changed', onModelChanged);
+    };
+  }, []);
+
   const handleModelChange = (newModel: AiModelTier) => {
-    setModel(newModel);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('livia_gemini_model', newModel);
-      window.dispatchEvent(new CustomEvent('livia-model-changed', { detail: { model: newModel } }));
-    }
+    const normalized = setActiveGeminiModel(newModel, true);
+    setModel(normalized);
+    setAvailableModels(getAvailableGeminiModels(normalized));
     if (onSelectModel) {
-      onSelectModel(newModel);
+      onSelectModel(normalized);
     }
     setTestResult(null);
   };
 
+  const handleSyncModels = async () => {
+    if (!isOnline) {
+      setTestResult({
+        ok: false,
+        message: lang === 'it' ? 'Modalità offline: impossibile contattare Gemini API.' : 'Offline mode: cannot contact Gemini API.',
+      });
+      return;
+    }
+    setIsSyncingModels(true);
+    setTestResult(null);
+    try {
+      const res = await fetchLiveGeminiModels(undefined, lang);
+      if (res.ok) {
+        setAvailableModels(res.models);
+        setTestResult({
+          ok: true,
+          message: lang === 'it'
+            ? `Modelli aggiornati da Gemini API (${res.apiCount} compatibili).`
+            : `Models refreshed from Gemini API (${res.apiCount} compatible).`,
+        });
+      } else {
+        setTestResult({
+          ok: false,
+          message: res.error || (lang === 'it' ? 'Impossibile aggiornare i modelli.' : 'Failed to refresh models.'),
+        });
+      }
+    } finally {
+      setIsSyncingModels(false);
+    }
+  };
+
   const handleTestConnection = async () => {
+    if (!isOnline) {
+      setTestResult({
+        ok: false,
+        message: lang === 'it' ? 'Modalità offline: Gemini API richiede una connessione internet.' : 'Offline mode: Gemini API requires an internet connection.',
+      });
+      return;
+    }
     setIsTestingConnection(true);
     setTestResult(null);
     setErrorMessage(null);
     try {
       const customKey = typeof window !== 'undefined' ? localStorage.getItem('livia_custom_gemini_key') || '' : '';
       const startTime = Date.now();
-      const data = await testGeminiConnection(customKey, lang);
+      const data = await testGeminiConnection(customKey, lang, model);
       const elapsed = Date.now() - startTime;
 
       if (data.ok) {
@@ -239,6 +311,14 @@ export function AiAssistantModal({
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setErrorMessage(null);
+    if (!isOnline) {
+      setErrorMessage(
+        lang === 'it'
+          ? 'Modalità offline: l\'Assistente IA Gemini richiede una connessione internet attiva.'
+          : 'Offline mode: Gemini AI Assistant requires an active internet connection.'
+      );
+      return;
+    }
 
     let action: 'prompt' | 'translate' | 'latin' = 'prompt';
     let arg = '';
@@ -327,6 +407,18 @@ export function AiAssistantModal({
           </button>
         </div>
 
+        {/* Offline Banner */}
+        {!isOnline && (
+          <div className="px-4 py-2 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-xs flex items-center gap-2 shrink-0">
+            <WifiOff size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+            <span className="font-semibold">
+              {lang === 'it'
+                ? 'Sei offline: l\'Assistente IA Gemini richiede una connessione internet e si riattiverà automaticamente al ritorno online.'
+                : 'You are offline: Gemini AI Assistant requires an internet connection and will re-enable automatically when back online.'}
+            </span>
+          </div>
+        )}
+
         {/* Model Selection Bar */}
         <div className="px-4 py-2.5 bg-gray-50 dark:bg-[#151922] border-b border-gray-200 dark:border-[#202530] shrink-0">
           <div className="flex items-center justify-between gap-2 mb-1.5">
@@ -335,91 +427,97 @@ export function AiAssistantModal({
               <span>{lang === 'it' ? 'Modello Gemini attivo:' : 'Active Gemini Model:'}</span>
             </span>
 
-            {/* Test connection trigger */}
-            <button
-              type="button"
-              onClick={handleTestConnection}
-              disabled={isTestingConnection || isLoading}
-              className="text-[10px] font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 flex items-center gap-1 cursor-pointer transition-colors"
-              title={lang === 'it' ? 'Verifica la connettività con Gemini API' : 'Test connectivity with Gemini API'}
-              id="ai-test-connection-btn"
-            >
-              <RefreshCw size={10} className={isTestingConnection ? 'animate-spin' : ''} />
-              <span>{isTestingConnection ? (lang === 'it' ? 'Verifica...' : 'Checking...') : (lang === 'it' ? 'Test Connessione' : 'Test Connection')}</span>
-            </button>
+            <div className="flex items-center gap-3">
+              {/* Sync live models from Gemini API */}
+              <button
+                type="button"
+                onClick={handleSyncModels}
+                disabled={!isOnline || isSyncingModels || isLoading}
+                className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 hover:text-emerald-800 dark:hover:text-emerald-300 flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                title={!isOnline ? (lang === 'it' ? 'Non disponibile offline' : 'Unavailable offline') : (lang === 'it' ? 'Aggiorna elenco modelli da Google Gemini API' : 'Refresh models list from Google Gemini API')}
+                id="ai-sync-models-btn"
+              >
+                <RefreshCw size={10} className={isSyncingModels ? 'animate-spin' : ''} />
+                <span>{isSyncingModels ? (lang === 'it' ? 'Aggiorno...' : 'Syncing...') : (lang === 'it' ? 'Aggiorna Modelli' : 'Sync Models')}</span>
+              </button>
+
+              {/* Test connection trigger */}
+              <button
+                type="button"
+                onClick={handleTestConnection}
+                disabled={!isOnline || isTestingConnection || isLoading}
+                className="text-[10px] font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-800 dark:hover:text-indigo-300 flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                title={!isOnline ? (lang === 'it' ? 'Non disponibile offline' : 'Unavailable offline') : (lang === 'it' ? 'Verifica la connettività con Gemini API' : 'Test connectivity with Gemini API')}
+                id="ai-test-connection-btn"
+              >
+                <RefreshCw size={10} className={isTestingConnection ? 'animate-spin' : ''} />
+                <span>{isTestingConnection ? (lang === 'it' ? 'Verifica...' : 'Checking...') : (lang === 'it' ? 'Test Connessione' : 'Test Connection')}</span>
+              </button>
+            </div>
           </div>
 
-          {/* Model Selection Buttons */}
-          <div className="grid grid-cols-3 gap-1.5" id="ai-model-selector-group">
-            <button
-              type="button"
-              onClick={() => handleModelChange('hydrogen')}
-              className={`p-1.5 sm:p-2 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-                model === 'hydrogen'
-                  ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 dark:border-emerald-500/60 ring-1 ring-emerald-500/30'
-                  : 'bg-white dark:bg-[#0E1116] border-gray-200 dark:border-[#2C313C] hover:bg-gray-100 dark:hover:bg-zinc-800/80'
-              }`}
-            >
-              <div className="flex items-center justify-between w-full">
-                <span className={`text-[11px] font-bold flex items-center gap-1 ${
-                  model === 'hydrogen' ? 'text-emerald-700 dark:text-emerald-300' : 'text-gray-800 dark:text-zinc-200'
-                }`}>
-                  <Sparkles size={11} className="text-emerald-500 shrink-0" />
-                  <span>4.0 Hydrogen</span>
-                </span>
-                {model === 'hydrogen' && <Check size={12} className="text-emerald-600 dark:text-emerald-400 shrink-0" />}
-              </div>
-              <span className="text-[9px] text-gray-500 dark:text-zinc-400 mt-0.5 line-clamp-1">
-                {lang === 'it' ? 'Veloce (Free Tier)' : 'Fast (Free Tier)'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleModelChange('neon')}
-              className={`p-1.5 sm:p-2 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-                model === 'neon'
-                  ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-500 dark:border-indigo-500/60 ring-1 ring-indigo-500/30'
-                  : 'bg-white dark:bg-[#0E1116] border-gray-200 dark:border-[#2C313C] hover:bg-gray-100 dark:hover:bg-zinc-800/80'
-              }`}
-            >
-              <div className="flex items-center justify-between w-full">
-                <span className={`text-[11px] font-bold flex items-center gap-1 ${
-                  model === 'neon' ? 'text-indigo-700 dark:text-indigo-300' : 'text-gray-800 dark:text-zinc-200'
-                }`}>
-                  <Cpu size={11} className="text-indigo-500 shrink-0" />
-                  <span>4.0 Neon</span>
-                </span>
-                {model === 'neon' && <Check size={12} className="text-indigo-600 dark:text-indigo-400 shrink-0" />}
-              </div>
-              <span className="text-[9px] text-gray-500 dark:text-zinc-400 mt-0.5 line-clamp-1">
-                {lang === 'it' ? 'Avanzato / Codice' : 'Advanced / Coding'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleModelChange('carbon')}
-              className={`p-1.5 sm:p-2 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-                model === 'carbon'
-                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-500 dark:border-amber-500/60 ring-1 ring-amber-500/30'
-                  : 'bg-white dark:bg-[#0E1116] border-gray-200 dark:border-[#2C313C] hover:bg-gray-100 dark:hover:bg-zinc-800/80'
-              }`}
-            >
-              <div className="flex items-center justify-between w-full">
-                <span className={`text-[11px] font-bold flex items-center gap-1 ${
-                  model === 'carbon' ? 'text-amber-700 dark:text-amber-300' : 'text-gray-800 dark:text-zinc-200'
-                }`}>
-                  <Zap size={11} className="text-amber-500 shrink-0" />
-                  <span>4.0 Carbon</span>
-                </span>
-                {model === 'carbon' && <Check size={12} className="text-amber-600 dark:text-amber-400 shrink-0" />}
-              </div>
-              <span className="text-[9px] text-gray-500 dark:text-zinc-400 mt-0.5 line-clamp-1">
-                {lang === 'it' ? 'Top / Ragionamento' : 'Top / Deep Reasoning'}
-              </span>
-            </button>
+          {/* Dynamic Model Selection Buttons (Top quick-pick cards + full select if many models) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5" id="ai-model-selector-group">
+            {availableModels.slice(0, 4).map((m) => {
+              const isSelected = model === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => handleModelChange(m.id)}
+                  className={`p-1.5 sm:p-2 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+                    isSelected
+                      ? m.id === 'gemini-helium'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 dark:border-emerald-500/60 ring-1 ring-emerald-500/30'
+                        : m.id === 'gemini-4-neon'
+                          ? 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-500 dark:border-indigo-500/60 ring-1 ring-indigo-500/30'
+                          : 'bg-amber-50 dark:bg-amber-950/40 border-amber-500 dark:border-amber-500/60 ring-1 ring-amber-500/30'
+                      : 'bg-white dark:bg-[#0E1116] border-gray-200 dark:border-[#2C313C] hover:bg-gray-100 dark:hover:bg-zinc-800/80'
+                  }`}
+                  title={m.id}
+                >
+                  <div className="flex items-center justify-between w-full gap-1">
+                    <span className={`text-[10.5px] font-bold flex items-center gap-1 truncate ${
+                      isSelected ? 'text-emerald-700 dark:text-emerald-300' : 'text-gray-800 dark:text-zinc-200'
+                    }`}>
+                      {m.id === 'gemini-4-neon' ? (
+                        <Cpu size={10} className="text-indigo-500 shrink-0" />
+                      ) : m.id === 'gemini-4-carbon' ? (
+                        <Zap size={10} className="text-amber-500 shrink-0" />
+                      ) : (
+                        <Sparkles size={10} className="text-emerald-500 shrink-0" />
+                      )}
+                      <span className="truncate">{m.shortLabel}</span>
+                    </span>
+                    {isSelected && <Check size={11} className="text-emerald-600 dark:text-emerald-400 shrink-0" />}
+                  </div>
+                  <span className="text-[9px] text-gray-500 dark:text-zinc-400 mt-0.5 line-clamp-1 font-mono">
+                    {m.id}
+                  </span>
+                </button>
+              );
+            })}
           </div>
+
+          {availableModels.length > 4 && (
+            <div className="mt-1.5 flex items-center gap-2">
+              <span className="text-[10px] text-gray-500 dark:text-zinc-400 shrink-0">
+                {lang === 'it' ? 'Tutti i modelli:' : 'All models:'}
+              </span>
+              <select
+                value={model}
+                onChange={(e) => handleModelChange(e.target.value)}
+                className="flex-1 bg-white dark:bg-[#0E1116] border border-gray-200 dark:border-[#2C313C] rounded-lg px-2 py-1 text-[11px] font-mono text-gray-800 dark:text-zinc-200 outline-none cursor-pointer"
+                id="ai-modal-all-models-select"
+              >
+                {availableModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label} ({m.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Test connection live feedback banner */}
           {testResult && (
@@ -779,8 +877,8 @@ export function AiAssistantModal({
               <span>💡</span>
               <span>
                 {lang === 'it'
-                  ? 'Comandi Vim: :ai [testo], :tr [lingua], :lat [tema], :gem model [hydrogen|neon|carbon]'
-                  : 'Vim commands: :ai [text], :tr [lang], :lat [theme], :gem model [hydrogen|neon|carbon]'}
+                  ? 'Comandi Vim: :ai [testo], :tr [lingua], :lat [tema], :gem model [helium|neon|carbon]'
+                  : 'Vim commands: :ai [text], :tr [lang], :lat [theme], :gem model [helium|neon|carbon]'}
               </span>
             </div>
             {onOpenAiProfilesModal && (
@@ -813,8 +911,8 @@ export function AiAssistantModal({
           <button
             type="button"
             onClick={() => handleSubmit()}
-            disabled={isLoading}
-            className="min-h-[40px] px-5 py-2 text-xs font-bold text-white bg-linear-to-r from-emerald-600 to-indigo-600 hover:from-emerald-500 hover:to-indigo-500 active:scale-95 rounded-xl shadow-md hover:shadow-lg transition-all cursor-pointer flex items-center gap-2 disabled:opacity-50"
+            disabled={!isOnline || isLoading}
+            className="min-h-[40px] px-5 py-2 text-xs font-bold text-white bg-linear-to-r from-emerald-600 to-indigo-600 hover:from-emerald-500 hover:to-indigo-500 active:scale-95 rounded-xl shadow-md hover:shadow-lg transition-all cursor-pointer flex items-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
             id="ai-submit-btn"
           >
             {isLoading ? (

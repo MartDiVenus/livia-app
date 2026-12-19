@@ -1,8 +1,7 @@
-@import url('https://fonts.cdnfonts.com/css/dejavu-sans-mono');
 @import "tailwindcss";
 
 @theme {
-  --font-mono: "DejaVu Sans Mono", "Courier New", Courier, monospace;
+  --font-mono: "DejaVu Sans Mono", "Liberation Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Courier New", monospace;
 }
 
 @variant dark (&:where(.dark, .dark *));

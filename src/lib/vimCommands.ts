@@ -1,6 +1,14 @@
 import { Vim } from '@replit/codemirror-vim';
 import { EditorView } from '@codemirror/view';
-import { normalizeAiModelTier, getAiModelDisplayName } from '../utils/geminiClient';
+import {
+  DEFAULT_GEMINI_MODEL_ID,
+  normalizeAiModelTier,
+  getAiModelDisplayName,
+  setActiveGeminiModel,
+  fetchLiveGeminiModels,
+  isDeprecatedGeminiModel,
+  isValidCustomModelId,
+} from '../utils/geminiClient';
 import { withAuthorizedVimExecution } from './mobileVimEngine';
 
 export interface VimCommandsContext {
@@ -141,7 +149,7 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
   const showModelInfo = () => {
     const { lang, showFlashMessage } = getCtx();
     const currentModel = normalizeAiModelTier(
-      typeof window !== 'undefined' ? localStorage.getItem('livia_gemini_model') : 'hydrogen'
+      typeof window !== 'undefined' ? localStorage.getItem('livia_gemini_model') : DEFAULT_GEMINI_MODEL_ID
     );
     const modelLabel = getAiModelDisplayName(currentModel);
     showFlashMessage(lang === 'it' ? `Modello AI in uso: ${modelLabel}` : `Current AI Model: ${modelLabel}`);
@@ -193,40 +201,24 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
     const { lang, setLang, setShowLineNumbers, showFlashMessage } = getCtx();
     const param = params?.argString?.trim();
     if (!param) return;
-    if (
-      param.includes('model=carbon') ||
-      param.includes('model=gemini-4-carbon') ||
-      param.includes('model=4-carbon') ||
-      param.includes('model=argon') ||
-      param.includes('model=gemini-4-argon')
-    ) {
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('livia_gemini_model', 'carbon');
-        window.dispatchEvent(new CustomEvent('livia-model-changed', { detail: { model: 'carbon' } }));
+    const setModelMatch = param.match(/(?:^|\s)model=(\S+)/i);
+    if (setModelMatch && setModelMatch[1]) {
+      const rawModelVal = setModelMatch[1].trim();
+      if (isDeprecatedGeminiModel(rawModelVal)) {
+        const applied = setActiveGeminiModel(DEFAULT_GEMINI_MODEL_ID, false);
+        const label = getAiModelDisplayName(applied);
+        showFlashMessage(
+          lang === 'it'
+            ? `Modello deprecato sostituito con ${label}.`
+            : `Deprecated model upgraded to ${label}.`
+        );
+      } else if (isValidCustomModelId(rawModelVal)) {
+        const applied = setActiveGeminiModel(rawModelVal, true);
+        const label = getAiModelDisplayName(applied);
+        showFlashMessage(lang === 'it' ? `✓ Modello impostato su ${label}.` : `✓ Model set to ${label}.`);
+      } else {
+        showFlashMessage(lang === 'it' ? `ID modello non valido: ${rawModelVal}` : `Invalid model ID: ${rawModelVal}`);
       }
-      showFlashMessage(lang === 'it' ? '✓ Modello impostato su Gemini 4 Carbon (gemini-4-carbon).' : '✓ Model set to Gemini 4 Carbon (gemini-4-carbon).');
-    } else if (
-      param.includes('model=neon') ||
-      param.includes('model=gemini-4-neon') ||
-      param.includes('model=4-neon') ||
-      param.includes('model=pro')
-    ) {
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('livia_gemini_model', 'neon');
-        window.dispatchEvent(new CustomEvent('livia-model-changed', { detail: { model: 'neon' } }));
-      }
-      showFlashMessage(lang === 'it' ? '✓ Modello impostato su Gemini 4 Neon (gemini-4-neon).' : '✓ Model set to Gemini 4 Neon (gemini-4-neon).');
-    } else if (
-      param.includes('model=hydrogen') ||
-      param.includes('model=gemini-4-hydrogen') ||
-      param.includes('model=4-hydrogen') ||
-      param.includes('model=flash')
-    ) {
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('livia_gemini_model', 'hydrogen');
-        window.dispatchEvent(new CustomEvent('livia-model-changed', { detail: { model: 'hydrogen' } }));
-      }
-      showFlashMessage(lang === 'it' ? '✓ Modello impostato su Gemini 4 Hydrogen (gemini-4-hydrogen).' : '✓ Model set to Gemini 4 Hydrogen (gemini-4-hydrogen).');
     } else if (param.includes('lang=it')) {
       if (setLang) setLang('it');
       showFlashMessage('✓ Lingua impostata su Italiano (IT).');
@@ -289,7 +281,15 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
   });
 
   const handleAiCommand = (type: 'prompt' | 'translate' | 'latin', cm: any, arg: string) => {
-    const { onAiCommand, showFlashMessage } = getCtx();
+    const { lang, onAiCommand, showFlashMessage } = getCtx();
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showFlashMessage(
+        lang === 'it'
+          ? 'Modalità offline: Gemini AI richiede una connessione internet.'
+          : 'Offline mode: Gemini AI requires an internet connection.'
+      );
+      return;
+    }
     if (onAiCommand) {
       let isSelection = cm.somethingSelected();
       let textToProcess = '';
@@ -408,30 +408,62 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
       showModelInfo();
       return;
     }
-    if (lowerArg.startsWith('model ') || lowerArg.startsWith('model=')) {
-      const mVal = lowerArg.replace(/^model[\s=]+/, '').trim();
-      if (mVal.includes('carbon') || mVal.includes('argon')) {
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('livia_gemini_model', 'carbon');
-          window.dispatchEvent(new CustomEvent('livia-model-changed', { detail: { model: 'carbon' } }));
-        }
-        showFlashMessage(lang === 'it' ? '✓ Modello impostato su Gemini 4 Carbon (gemini-4-carbon).' : '✓ Model set to Gemini 4 Carbon (gemini-4-carbon).');
-        return;
-      } else if (mVal.includes('neon') || mVal.includes('pro')) {
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('livia_gemini_model', 'neon');
-          window.dispatchEvent(new CustomEvent('livia-model-changed', { detail: { model: 'neon' } }));
-        }
-        showFlashMessage(lang === 'it' ? '✓ Modello impostato su Gemini 4 Neon (gemini-4-neon).' : '✓ Model set to Gemini 4 Neon (gemini-4-neon).');
-        return;
-      } else if (mVal.includes('hydrogen') || mVal.includes('flash') || mVal === '4' || mVal === '4.0') {
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('livia_gemini_model', 'hydrogen');
-          window.dispatchEvent(new CustomEvent('livia-model-changed', { detail: { model: 'hydrogen' } }));
-        }
-        showFlashMessage(lang === 'it' ? '✓ Modello impostato su Gemini 4 Hydrogen (gemini-4-hydrogen).' : '✓ Model set to Gemini 4 Hydrogen (gemini-4-hydrogen).');
+    if (
+      lowerArg === 'models' ||
+      lowerArg === 'models refresh' ||
+      lowerArg === 'models sync' ||
+      lowerArg === 'models update'
+    ) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        showFlashMessage(
+          lang === 'it'
+            ? 'Modalità offline: aggiornamento catalogo modelli da API non disponibile.'
+            : 'Offline mode: API model catalog refresh unavailable.'
+        );
         return;
       }
+      showFlashMessage(
+        lang === 'it' ? '⏳ Aggiornamento modelli da Gemini API...' : '⏳ Syncing models from Gemini API...'
+      );
+      fetchLiveGeminiModels(undefined, lang).then((res) => {
+        if (res.ok) {
+          showFlashMessage(
+            lang === 'it'
+              ? `✓ Catalogo aggiornato da Gemini API: ${res.apiCount} modelli trovati.`
+              : `✓ Catalog refreshed from Gemini API: ${res.apiCount} models found.`
+          );
+        } else {
+          showFlashMessage(
+            res.error || (lang === 'it' ? 'Impossibile aggiornare i modelli.' : 'Failed to refresh models.')
+          );
+        }
+      });
+      return;
+    }
+    if (lowerArg.startsWith('model ') || lowerArg.startsWith('model=')) {
+      const mVal = arg.replace(/^model[\s=]+/i, '').trim();
+      if (!mVal) {
+        showModelInfo();
+        return;
+      }
+      if (isDeprecatedGeminiModel(mVal)) {
+        const applied = setActiveGeminiModel(DEFAULT_GEMINI_MODEL_ID, false);
+        const label = getAiModelDisplayName(applied);
+        showFlashMessage(
+          lang === 'it'
+            ? `Modello deprecato sostituito con ${label}.`
+            : `Deprecated model upgraded to ${label}.`
+        );
+        return;
+      }
+      if (isValidCustomModelId(mVal)) {
+        const applied = setActiveGeminiModel(mVal, true);
+        const label = getAiModelDisplayName(applied);
+        showFlashMessage(lang === 'it' ? `✓ Modello impostato su ${label}.` : `✓ Model set to ${label}.`);
+        return;
+      }
+      showFlashMessage(lang === 'it' ? `ID modello non valido: ${mVal}` : `Invalid model ID: ${mVal}`);
+      return;
     }
     handleAiCommand('prompt', cm, arg);
   });

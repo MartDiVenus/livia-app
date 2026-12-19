@@ -145,9 +145,11 @@ Google Gemini™ AI Commands & AI Models:
 - :gem <instructions>: Process document or visual selection with Google Gemini™ AI
                        (e.g., :gem summarize in 3 points, :gem proofread grammar,
                        :gem optimize this code)
-- :gem model hydrogen: Set Gemini™ 4 Hydrogen model (Fast, free tier: gemini-4-hydrogen)
+- :gem model helium  : Set Gemini™ Helium (Elio) model (Fast, free tier: gemini-helium)
 - :gem model neon    : Set Gemini™ 4 Neon model (Advanced text & coding: gemini-4-neon)
 - :gem model carbon  : Set Gemini™ 4 Carbon model (Flagship deep reasoning: gemini-4-carbon)
+- :gem model <id>    : Set ANY custom or newly released Gemini model ID (e.g. gemini-helium)
+- :gem models refresh: Sync available Gemini models live from Google Gemini API
 - :gem which model   : Show the currently active Gemini™ model
 
 * Personal API Key on Google AI Studio™ (aistudio.google.com/app/apikey):
@@ -209,7 +211,7 @@ Example .lvarc configuration:
   set wrap
   set syntax=on
   set textwidth=80
-  gem model hydrogen
+  gem model gemini-helium
   set folding=on
   set fontsize=12
   set theme=dark
@@ -578,9 +580,11 @@ Google Gemini™ AI & Modelli IA:
 - :gem <istruzioni>  : Elabora il documento o la selezione con Google Gemini™ AI
                        (es: :gem riassumi in 3 punti, :gem correggi grammatica,
                        :gem ottimizza questo codice)
-- :gem model hydrogen: Imposta modello Gemini™ 4 Hydrogen (Veloce, tier gratuito: gemini-4-hydrogen)
+- :gem model helium  : Imposta modello Gemini™ Helium / Elio (Veloce, tier gratuito: gemini-helium)
 - :gem model neon    : Imposta modello Gemini™ 4 Neon (Testi complessi e codice: gemini-4-neon)
 - :gem model carbon  : Imposta modello Gemini™ 4 Carbon (Ragionamento profondo: gemini-4-carbon)
+- :gem model <id>    : Imposta QUALSIASI ID modello Gemini personalizzato o futuro (es. gemini-helium)
+- :gem models refresh: Aggiorna la lista modelli direttamente dall'API Google Gemini
 - :gem which model   : Mostra il modello Gemini™ attualmente in uso
 
 * API Key Personale Google AI Studio™ (aistudio.google.com/app/apikey):
@@ -601,7 +605,7 @@ Google Gemini™ AI & Modelli IA:
   - Piani & Crediti (Free Tier vs Pay-As-You-Go):
     • Free Tier API (Google AI Studio™): 100% gratuito per tutti gli account Google ($0, nessuna carta di credito).
       Include già una finestra di contesto fino a 2 Milioni di token (ideale per grandi file DOCX, PDF e codice)
-      con quota riservata per Gemini 4 Hydrogen.
+      con quota riservata per Gemini Helium (Elio).
     • Pay-As-You-Go (Google Cloud Billing™): Opzionale per sviluppatori ed aziende che necessitano di pipeline
       di chiamate API automatizzate ad alta frequenza senza limiti di rate. Non necessario per l'uso normale.
     • Abbonamenti Consumer (Google One™ AI Premium / Gemini Advanced™): Riguardano unicamente la chat web Gemini™
@@ -653,7 +657,7 @@ Esempio di configurazione .lvarc:
   set wrap
   set syntax=on
   set textwidth=80
-  gem model hydrogen
+  gem model gemini-helium
   set folding=on
   set fontsize=12
   set theme=dark
@@ -2256,8 +2260,8 @@ set syntax=on
 # Line width for 'gq' reformatting (set textwidth=80 or set tw=80)
 set textwidth=80
 
-# Google AI Gemini Model (gem model hydrogen / gem model neon / gem model carbon)
-gem model hydrogen
+# Google AI Gemini Model (gem model gemini-helium / gemini-4-neon / gemini-4-carbon / any custom ID)
+gem model gemini-helium
 
 # Code Folding for grouping sections (set folding=on / set folding=off)
 set folding=on
@@ -2291,8 +2295,8 @@ set syntax=on
 # Larghezza riga per riformattazione 'gq' (set textwidth=80 o set tw=80)
 set textwidth=80
 
-# Modello Google AI Gemini (gem model hydrogen / gem model neon / gem model carbon)
-gem model hydrogen
+# Modello Google AI Gemini (gem model gemini-helium / gemini-4-neon / gemini-4-carbon / qualsiasi ID)
+gem model gemini-helium
 
 # Code Folding per raggruppare sezioni (set folding=on / set folding=off)
 set folding=on
@@ -2313,20 +2317,23 @@ set lang=it
 export const HELP_AI_TEMPLATE: FileData = {
   name: "help_ai.md",
   format: "md",
-  content: `# Guida Gemini AI, Modelli (4.0 Hydrogen / 4.0 Neon / 4.0 Carbon) & Profili in LiViA
+  content: `# Guida Gemini AI, Modelli (Helium / Neon / Carbon & Aggiornamento Dinamico) e Profili in LiViA
 
-LiViA integra profondamente i modelli Google Gemini 4 di ultima generazione per aiutarti a scrivere, tradurre, programmare e modificare il testo.
+LiViA integra i modelli Google Gemini di ultima generazione e permette di aggiornarli dinamicamente senza toccare il codice.
 
-## 1. Modelli Google Gemini Supportati
+## 1. Modelli Google Gemini Supportati & Aggiornamento Dinamico
 Puoi cambiare modello in qualsiasi momento dal selettore nella barra in alto, dalla finestra Assistente IA, dal pulsante nella barra di stato in basso, dalle Impostazioni o tramite comando Vim:
-- **⚡ Gemini 4 Hydrogen (\`gemini-4-hydrogen\`)**: Veloce, reattivo e ottimizzato per il Free Tier (\`:gem model hydrogen\`).
+- **⚡ Gemini Helium / Elio (\`gemini-helium\`)**: Predefinito veloce, reattivo e ottimizzato per il Free Tier (\`:gem model helium\` o \`:gem model elio\`).
 - **🧠 Gemini 4 Neon (\`gemini-4-neon\`)**: Testi complessi, codice e analisi STEM avanzata (\`:gem model neon\`).
 - **🔥 Gemini 4 Carbon (\`gemini-4-carbon\`)**: Modello ammiraglia per ragionamento profondo, architettura e debugging complesso (\`:gem model carbon\`).
+- **🔄 Aggiornamento Automatico da API**: Clicca su **Aggiorna da API** nelle Impostazioni (o l'icona di aggiornamento accanto al menu Modello) oppure esegui \`:gem models refresh\` per scoprire automaticamente i nuovi modelli pubblicati da Google Gemini.
+- **✨ ID Modello Personalizzato**: Inserisci qualsiasi futuro ID (es. \`gemini-5-flash\`) in Impostazioni, in \`.lvarc\` (\`set model=<id>\`) o via \`:gem model <id>\`.
 
 ## 2. Comandi Rapidi Vim (AI)
 In modalità comando (premi Esc), puoi usare:
 - \`:ai <prompt>\` o \`:gem <prompt>\` -> Analizza o elabora il documento usando il prompt (es. \`:ai riassumi il testo\`).
-- \`:gem model hydrogen|neon|carbon\` -> Cambia il modello AI predefinito.
+- \`:gem model <id>\` -> Cambia il modello AI attivo (es. \`helium\`, \`elio\`, \`neon\`, \`carbon\`, oppure qualsiasi ID \`gemini-*\`).
+- \`:gem models refresh\` -> Aggiorna la lista modelli direttamente dall'API Google Gemini.
 - \`:gem which model\` -> Mostra il modello attualmente attivo.
 - \`:tr <lingua>\` -> Traduce l'intero documento o la selezione (es. \`:tr en\`, \`:tr it\`).
 - \`:lat <tema>\` -> Genera una citazione latina con traduzione o testo segnaposto (es. \`:lat standard\`, \`:lat tempo\`).
@@ -2345,20 +2352,23 @@ Quando selezioni un profilo dal menu a tendina sopra l'editor, l'istruzione di s
 export const HELP_AI_TEMPLATE_EN: FileData = {
   name: "help_ai.md",
   format: "md",
-  content: `# Guide to Gemini AI, Models (4.0 Hydrogen / 4.0 Neon / 4.0 Carbon) & Profiles in LiViA
+  content: `# Guide to Gemini AI, Models (Helium / Neon / Carbon & Dynamic Sync) & Profiles in LiViA
 
-LiViA deeply integrates latest-generation Google Gemini 4 models to help you write, translate, code, and edit text.
+LiViA deeply integrates latest-generation Google Gemini models and lets you update or add new models dynamically without touching code.
 
-## 1. Supported Google Gemini Models
+## 1. Supported Google Gemini Models & Dynamic Updates
 You can switch models anytime from the top bar selector, the AI Assistant modal, the bottom status bar toggle, Settings, or via Vim command:
-- **⚡ Gemini 4 Hydrogen (\`gemini-4-hydrogen\`)**: Fast, responsive, and optimized for the Free Tier (\`:gem model hydrogen\`).
+- **⚡ Gemini Helium / Elio (\`gemini-helium\`)**: Fast default optimized for the Free Tier (\`:gem model helium\`).
 - **🧠 Gemini 4 Neon (\`gemini-4-neon\`)**: Complex text, coding, and advanced STEM analysis (\`:gem model neon\`).
 - **🔥 Gemini 4 Carbon (\`gemini-4-carbon\`)**: Flagship model for deep reasoning, architecture, and complex debugging (\`:gem model carbon\`).
+- **🔄 Live API Sync**: Click **Refresh from API** in Settings (or the refresh icon next to the model dropdown) or run \`:gem models refresh\` to automatically discover newly released Google Gemini models.
+- **✨ Custom Model ID**: Enter any future Gemini model ID directly in Settings, \`.lvarc\` (\`set model=<id>\`), or via \`:gem model <id>\`.
 
 ## 2. Quick Vim Commands (AI)
 In command mode (press Esc), you can use:
 - \`:ai <prompt>\` or \`:gem <prompt>\` -> Analyzes or processes the document using the prompt (e.g. \`:ai summarize this text\`).
-- \`:gem model hydrogen|neon|carbon\` -> Switches the active AI model.
+- \`:gem model <id>\` -> Switches the active AI model (e.g. \`helium\`, \`neon\`, \`carbon\`, or any \`gemini-*\` ID).
+- \`:gem models refresh\` -> Refreshes available models live from the Google Gemini API.
 - \`:gem which model\` -> Displays the currently active model.
 - \`:tr <language>\` -> Translates the entire document or selection (e.g. \`:tr en\`, \`:tr it\`).
 - \`:lat <theme>\` -> Generates a Latin quote with translation or placeholder text (e.g. \`:lat standard\`, \`:lat time\`).

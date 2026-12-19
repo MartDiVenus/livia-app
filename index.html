@@ -7,11 +7,20 @@
     <meta name="description" content="LiViA Editor™ è un editor di testo e codice in stile Vim ultra-leggero per Web, Google Drive™, Google Docs™, Android e Linux. Consente la creazione, modifica e formattazione di documenti .txt, .md, .docx, .py, .kt, .js, .ts e .tex direttamente tramite Google Drive™." />
     <meta name="application-name" content="LiViA Editor™" />
     <meta name="theme-color" content="#111827" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
-    <link rel="icon" type="image/png" href="logo-192x192.png" />
-    <link rel="apple-touch-icon" href="logo-192x192.png" />
-  <script>window.addEventListener("error", function(e) { fetch("/log-error?msg=" + encodeURIComponent(e.message)); })</script>
+    <meta name="apple-mobile-web-app-title" content="LiViA" />
+    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <link rel="icon" type="image/png" href="/logo-192x192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <script>
+      window.addEventListener("error", function(e) {
+        if (navigator.onLine && e && e.message) {
+          fetch("/log-error?msg=" + encodeURIComponent(e.message)).catch(function() {});
+        }
+      });
+    </script>
     
     <style>
       vite-error-overlay, #vite-error-overlay, .vite-error-overlay { display: none !important; opacity: 0 !important; pointer-events: none !important; z-index: -9999 !important; }
@@ -45,15 +54,17 @@
         origError.apply(console, args);
       };
 
-      // Self-heal stale PWA Service Worker cache if a chunk fails to preload or if an uncaught startup error leaves #root empty
+      // Self-heal stale PWA Service Worker cache ONLY when online (never reload-loop offline)
       window.addEventListener('vite:preloadError', () => {
-        window.location.reload();
+        if (navigator.onLine) {
+          window.location.reload();
+        }
       });
 
       if ('serviceWorker' in navigator) {
         let refreshing = false;
         navigator.serviceWorker.addEventListener('controllerchange', () => {
-          if (!refreshing) {
+          if (!refreshing && navigator.onLine) {
             refreshing = true;
             window.location.reload();
           }

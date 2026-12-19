@@ -20,7 +20,17 @@ import { exportToPDF } from './utils/pdfExport';
 import { downloadBlob } from './utils/downloadHelper';
 import { copyToClipboard } from './utils/clipboard';
 import { convertToLaTeX } from './utils/latexExport';
-import { generateGeminiContent, AiModelTier, normalizeAiModelTier } from './utils/geminiClient';
+import {
+  generateGeminiContent,
+  AiModelTier,
+  DEFAULT_GEMINI_MODEL_ID,
+  GeminiModelOption,
+  normalizeAiModelTier,
+  getAvailableGeminiModels,
+  getAiModelDisplayName,
+  setActiveGeminiModel,
+  fetchLiveGeminiModels,
+} from './utils/geminiClient';
 import { VimMode, FileFormat, TEMPLATES, getTemplates, getLvarcTemplate, getHelpTemplate, getHelpColorsTemplate, getHelpFiguresTemplate, getHelpTablesTemplate, getHelpAiTemplate, HELP_TEMPLATE, HELP_COLORS_TEMPLATE, HELP_FIGURES_TEMPLATE, HELP_TABLES_TEMPLATE, HELP_AI_TEMPLATE, HELP_FIGURES_TABLES_TEMPLATE, FileData, sanitizeText, AiProfile } from './types';
 import { parseOutline, OutlineElement } from './utils/outlineParser';
 import { parseKeyFromVimCommand } from './utils/vimEngine';
@@ -58,8 +68,10 @@ import {
   LogOut,
   RefreshCw,
   ExternalLink,
-  Wrench
-, ChevronUp } from 'lucide-react';
+  Wrench,
+  ChevronUp,
+  WifiOff } from 'lucide-react';
+import { useOnlineStatus, useOfflineCacheStatus } from './hooks/useOfflinePwa';
 import {
   initAuth,
   googleSignIn,
@@ -156,44 +168,9 @@ function parseLvarc(content: string, isMobileOverride?: boolean): LvaConfig {
       config.lang = 'en';
     }
 
-    
-    if (
-      trimmed === 'gem model carbon' ||
-      trimmed === 'set model=carbon' ||
-      trimmed === 'gem model=carbon' ||
-      trimmed === 'gem model gemini-4-carbon' ||
-      trimmed === 'gem model argon' ||
-      trimmed === 'set model=argon' ||
-      trimmed === 'gem model=argon' ||
-      trimmed === 'gem model gemini-4-argon'
-    ) {
-      config.model = 'carbon';
-    } else if (
-      trimmed === 'gem model neon' ||
-      trimmed === 'set model=neon' ||
-      trimmed === 'gem model=neon' ||
-      trimmed === 'gem model gemini-4-neon' ||
-      trimmed === 'gem model pro' ||
-      trimmed === 'set model=pro' ||
-      trimmed === 'gem model=pro' ||
-      trimmed === 'gem model pro-thinking' ||
-      trimmed === 'set model=pro-thinking' ||
-      trimmed === 'gem model=pro-thinking'
-    ) {
-      config.model = 'neon';
-    } else if (
-      trimmed === 'gem model hydrogen' ||
-      trimmed === 'set model=hydrogen' ||
-      trimmed === 'gem model=hydrogen' ||
-      trimmed === 'gem model gemini-4-hydrogen' ||
-      trimmed === 'gem model flash' ||
-      trimmed === 'set model=flash' ||
-      trimmed === 'gem model=flash' ||
-      trimmed === 'gem model flash-lite' ||
-      trimmed === 'set model=flash-lite' ||
-      trimmed === 'gem model=flash-lite'
-    ) {
-      config.model = 'hydrogen';
+    const modelMatch = trimmed.match(/^(?:gem\s+model[\s=]+|set\s+model=)(\S+)$/i);
+    if (modelMatch && modelMatch[1]) {
+      config.model = normalizeAiModelTier(modelMatch[1]);
     }
 
     const keyMatch = parseKeyFromVimCommand(trimmed);
@@ -306,7 +283,20 @@ export default function App() {
     }
   }, [aiProfiles]);
 
+  const isOnline = useOnlineStatus();
+  const { isOfflineReady, needRefresh: needPwaRefresh, applyUpdate: applyPwaUpdate } = useOfflineCacheStatus();
+  const prevOnlineRef = useRef<boolean>(isOnline);
+
   const handleAiCommand = async (action: 'prompt' | 'translate' | 'latin', arg: string, textToProcess: string, isSelection: boolean, onInsert: (newText: string, isUpdate?: boolean) => void) => {
+    if (!isOnline) {
+      showToast(
+        lang === 'it'
+          ? 'Modalità offline: Gemini AI richiede una connessione internet.'
+          : 'Offline mode: Gemini AI requires an internet connection.',
+        'error'
+      );
+      return;
+    }
     try {
       const userApiKey = typeof window !== 'undefined' ? localStorage.getItem('livia_custom_gemini_key') || undefined : undefined;
       let systemInstruction: string | undefined = undefined;
@@ -317,7 +307,7 @@ export default function App() {
       }
       
       const payload: any = { action, text: textToProcess, userApiKey, systemInstruction };
-      const rawStoredTier = typeof window !== 'undefined' ? localStorage.getItem('livia_gemini_model') : 'hydrogen';
+      const rawStoredTier = typeof window !== 'undefined' ? localStorage.getItem('livia_gemini_model') : DEFAULT_GEMINI_MODEL_ID;
       const storedTier = normalizeAiModelTier(rawStoredTier);
       if (typeof window !== 'undefined' && rawStoredTier !== storedTier) {
         localStorage.setItem('livia_gemini_model', storedTier);
@@ -538,8 +528,14 @@ export default function App() {
     if (typeof window !== 'undefined') {
       return normalizeAiModelTier(localStorage.getItem('livia_gemini_model'));
     }
-    return 'hydrogen';
+    return DEFAULT_GEMINI_MODEL_ID;
   });
+  const [availableAiModels, setAvailableAiModels] = useState<GeminiModelOption[]>(() =>
+    getAvailableGeminiModels(
+      typeof window !== 'undefined' ? localStorage.getItem('livia_gemini_model') || undefined : undefined
+    )
+  );
+  const [isSyncingTopModels, setIsSyncingTopModels] = useState<boolean>(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -547,23 +543,61 @@ export default function App() {
       const customEvent = e as CustomEvent<{ model?: string }>;
       const m = normalizeAiModelTier(customEvent.detail?.model || localStorage.getItem('livia_gemini_model'));
       setActiveAiModel(m);
+      setAvailableAiModels(getAvailableGeminiModels(m));
+    };
+    const onModelsUpdated = () => {
+      const current = normalizeAiModelTier(localStorage.getItem('livia_gemini_model'));
+      setAvailableAiModels(getAvailableGeminiModels(current));
     };
     window.addEventListener('livia-model-changed', onModelChanged);
-    return () => window.removeEventListener('livia-model-changed', onModelChanged);
+    window.addEventListener('livia-models-updated', onModelsUpdated);
+    return () => {
+      window.removeEventListener('livia-model-changed', onModelChanged);
+      window.removeEventListener('livia-models-updated', onModelsUpdated);
+    };
   }, []);
 
   const handleSelectAiModel = (m: AiModelTier) => {
-    setActiveAiModel(m);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('livia_gemini_model', m);
-      window.dispatchEvent(new CustomEvent('livia-model-changed', { detail: { model: m } }));
-    }
+    const normalized = setActiveGeminiModel(m, true);
+    setActiveAiModel(normalized);
+    setAvailableAiModels(getAvailableGeminiModels(normalized));
+    const display = getAiModelDisplayName(normalized);
     showToast(
-      lang === 'it' 
-        ? `Modello impostato: ${m === 'hydrogen' ? 'Gemini 4 Hydrogen (gemini-4-hydrogen)' : m === 'carbon' ? 'Gemini 4 Carbon (gemini-4-carbon)' : 'Gemini 4 Neon (gemini-4-neon)'}`
-        : `Model set: ${m === 'hydrogen' ? 'Gemini 4 Hydrogen (gemini-4-hydrogen)' : m === 'carbon' ? 'Gemini 4 Carbon (gemini-4-carbon)' : 'Gemini 4 Neon (gemini-4-neon)'}`,
+      lang === 'it' ? `Modello impostato: ${display}` : `Model set: ${display}`,
       'info'
     );
+  };
+
+  const handleQuickSyncAiModels = async () => {
+    if (!isOnline) {
+      showToast(
+        lang === 'it'
+          ? 'Modalità offline: aggiornamento modelli da API non disponibile.'
+          : 'Offline mode: API model sync unavailable.',
+        'error'
+      );
+      return;
+    }
+    setIsSyncingTopModels(true);
+    try {
+      const res = await fetchLiveGeminiModels(undefined, lang);
+      if (res.ok) {
+        setAvailableAiModels(res.models);
+        showToast(
+          lang === 'it'
+            ? `Modelli Gemini aggiornati (${res.apiCount} rilevati via API).`
+            : `Gemini models updated (${res.apiCount} discovered via API).`,
+          'success'
+        );
+      } else {
+        showToast(
+          res.error || (lang === 'it' ? 'Impossibile aggiornare i modelli.' : 'Failed to refresh models.'),
+          'error'
+        );
+      }
+    } finally {
+      setIsSyncingTopModels(false);
+    }
   };
 
   const [includePdfHeader, setIncludePdfHeader] = useState<boolean>(true);
@@ -807,6 +841,27 @@ export default function App() {
     }, 3500);
   };
 
+  // Notify user cleanly when network transitions between online and offline
+  useEffect(() => {
+    if (prevOnlineRef.current === isOnline) return;
+    prevOnlineRef.current = isOnline;
+    if (!isOnline) {
+      showToast(
+        lang === 'it'
+          ? 'Modalità offline attiva: editor, anteprime, export e POSIX Bridge restano operativi.'
+          : 'Offline mode active: editor, previews, exports and POSIX Bridge remain available.',
+        'info'
+      );
+    } else {
+      showToast(
+        lang === 'it'
+          ? 'Connessione ripristinata: servizi cloud (Gemini AI, Drive, URL) riattivati.'
+          : 'Connection restored: cloud services (Gemini AI, Drive, URL) re-enabled.',
+        'success'
+      );
+    }
+  }, [isOnline, lang]);
+
   // Setup configuration reloader for .lvarc (bi-directional synchronization)
   const reloadLvarc = (contentStr: string) => {
     const isMob = checkIsMobile();
@@ -825,9 +880,9 @@ export default function App() {
       localStorage.setItem('livia_custom_gemini_key', config.apiKey);
     }
     if (config.model) {
-      const normalized = normalizeAiModelTier(config.model);
-      localStorage.setItem('livia_gemini_model', normalized);
+      const normalized = setActiveGeminiModel(config.model, true);
       setActiveAiModel(normalized);
+      setAvailableAiModels(getAvailableGeminiModels(normalized));
     }
   };
 
@@ -938,6 +993,15 @@ export default function App() {
   }, [driveToken]);
 
   const handleDriveSignIn = async () => {
+    if (!isOnline) {
+      showToast(
+        lang === 'it'
+          ? 'Modalità offline: Google Drive richiede una connessione internet.'
+          : 'Offline mode: Google Drive requires an internet connection.',
+        'error'
+      );
+      return;
+    }
     try {
       if (typeof window !== 'undefined') {
         sessionStorage.setItem('livia_was_drive_modal_open', isDriveFullScreen ? 'true' : 'false');
@@ -1408,6 +1472,15 @@ export default function App() {
 
   // Trigger opening the LiViA AI Assistant Modal
   const handleOpenAiAssistant = () => {
+    if (!isOnline) {
+      showToast(
+        lang === 'it'
+          ? 'Modalità offline: Gemini AI non disponibile senza connessione internet.'
+          : 'Offline mode: Gemini AI unavailable without an internet connection.',
+        'error'
+      );
+      return;
+    }
     vimEditorHandleRef.current?.openAiAssistant();
   };
 
@@ -1771,8 +1844,22 @@ export default function App() {
         setFormat={setFormat}
         onLoadContent={handleLoadContent}
         onImportFileAction={(content, name, format) => setPendingFileAction({ source: 'local', name, localContent: content, localFormat: format })}
-        onOpenDrivePicker={() => { setDrivePickerFilter('all'); setIsDriveFullScreen(true); }}
-        onOpenDocsPicker={() => { setDrivePickerFilter('docs'); setIsDriveFullScreen(true); }}
+        onOpenDrivePicker={() => {
+          if (!isOnline) {
+            showToast(lang === 'it' ? 'Modalità offline: Google Drive non disponibile.' : 'Offline mode: Google Drive unavailable.', 'error');
+            return;
+          }
+          setDrivePickerFilter('all');
+          setIsDriveFullScreen(true);
+        }}
+        onOpenDocsPicker={() => {
+          if (!isOnline) {
+            showToast(lang === 'it' ? 'Modalità offline: Google Docs non disponibile.' : 'Offline mode: Google Docs unavailable.', 'error');
+            return;
+          }
+          setDrivePickerFilter('docs');
+          setIsDriveFullScreen(true);
+        }}
         onExportPDF={handleExportPDF}
         onExportTex={handleExportTex}
         onExportMd={handleExportMd}
@@ -1806,13 +1893,20 @@ export default function App() {
         }}
         onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
         onOpenAiAssistant={handleOpenAiAssistant}
-        onOpenUrlImport={() => setIsUrlImportModalOpen(true)}
+        onOpenUrlImport={() => {
+          if (!isOnline) {
+            showToast(lang === 'it' ? 'Modalità offline: Import da URL non disponibile.' : 'Offline mode: URL import unavailable.', 'error');
+            return;
+          }
+          setIsUrlImportModalOpen(true);
+        }}
         onOpenPosixModal={() => {
           setInitialPosixModalPath('');
           setInitialPosixModalAction('open');
           setIsPosixModalOpen(true);
         }}
         activePosixPath={activePosixPath}
+        isOnline={isOnline}
       />
 
       {/* Main Workspace Frame */}
@@ -1827,31 +1921,65 @@ export default function App() {
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={handleOpenAiAssistant}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-linear-to-r from-emerald-600 to-indigo-600 hover:from-emerald-500 hover:to-indigo-500 text-white font-bold text-[11px] shadow-xs cursor-pointer transition-all active:scale-95"
-                title={lang === 'it' ? 'Apri Assistente IA LiViA (Gemini)' : 'Open LiViA AI Assistant (Gemini)'}
+                onClick={isOnline ? handleOpenAiAssistant : undefined}
+                disabled={!isOnline}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-bold text-[11px] shadow-xs transition-all ${
+                  isOnline
+                    ? 'bg-linear-to-r from-emerald-600 to-indigo-600 hover:from-emerald-500 hover:to-indigo-500 text-white cursor-pointer active:scale-95'
+                    : 'bg-gray-200 dark:bg-[#1C2029] text-gray-500 dark:text-zinc-500 border border-gray-300 dark:border-[#2D2D2D] opacity-60 cursor-not-allowed'
+                }`}
+                title={
+                  isOnline
+                    ? (lang === 'it' ? 'Apri Assistente IA LiViA (Gemini)' : 'Open LiViA AI Assistant (Gemini)')
+                    : (lang === 'it' ? 'Assistente IA non disponibile offline (richiede connessione internet)' : 'AI Assistant unavailable offline (requires internet connection)')
+                }
                 id="ai-bar-open-btn"
               >
                 <Sparkles size={12} />
                 <span>{lang === 'it' ? 'Assistente IA' : 'AI Assistant'}</span>
               </button>
 
-              {/* Active Model Selector */}
+              {/* Active Model Selector (Dynamic + Live Refresh) */}
               <div className="flex items-center gap-1 bg-white dark:bg-[#1A1E26] border border-gray-200 dark:border-[#2C313C] rounded-lg px-2 py-0.5 shadow-2xs">
                 <span className="text-[10px] font-bold text-gray-500 dark:text-zinc-400 uppercase tracking-wider hidden sm:inline">
                   {lang === 'it' ? 'Modello:' : 'Model:'}
                 </span>
                 <select
                   value={activeAiModel}
-                  onChange={(e) => handleSelectAiModel(e.target.value as any)}
-                  className="bg-transparent text-[11px] font-bold text-gray-800 dark:text-zinc-200 outline-none cursor-pointer border-none"
-                  title={lang === 'it' ? 'Seleziona modello Gemini' : 'Select Gemini Model'}
+                  onChange={(e) => handleSelectAiModel(e.target.value)}
+                  className="bg-transparent text-[11px] font-bold text-gray-800 dark:text-zinc-200 outline-none cursor-pointer border-none max-w-[220px]"
+                  title={lang === 'it' ? 'Seleziona modello Gemini (aggiornabile da API o Impostazioni)' : 'Select Gemini Model (syncable via API or Settings)'}
                   id="ai-bar-model-select"
                 >
-                  <option value="hydrogen">⚡ 4.0 Hydrogen (Free Tier)</option>
-                  <option value="neon">🧠 4.0 Neon (Avanzato)</option>
-                  <option value="carbon">🔥 4.0 Carbon (Top / Ragionamento)</option>
+                  {availableAiModels.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.id === 'gemini-helium'
+                        ? '⚡ '
+                        : m.id === 'gemini-4-neon'
+                          ? '🧠 '
+                          : m.id === 'gemini-4-carbon'
+                            ? '🔥 '
+                            : m.source === 'custom'
+                              ? '✨ '
+                              : '🔹 '}
+                      {m.label} ({m.id})
+                    </option>
+                  ))}
                 </select>
+                <button
+                  type="button"
+                  onClick={handleQuickSyncAiModels}
+                  disabled={!isOnline || isSyncingTopModels}
+                  className="p-0.5 text-gray-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  title={
+                    isOnline
+                      ? (lang === 'it' ? 'Aggiorna elenco modelli direttamente da Google Gemini API' : 'Refresh model list directly from Google Gemini API')
+                      : (lang === 'it' ? 'Non disponibile offline' : 'Unavailable offline')
+                  }
+                  id="ai-bar-sync-models-btn"
+                >
+                  <RefreshCw size={11} className={isSyncingTopModels ? 'animate-spin' : ''} />
+                </button>
               </div>
 
               {/* AI Profile Selector (if available) */}
@@ -3094,10 +3222,27 @@ export default function App() {
                       : 'Save your documents to Google Drive™ and open them directly from the app with permission.'}
                   </p>
 
+                  {!isOnline && (
+                    <div className="mt-2.5 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-[11px] text-amber-800 dark:text-amber-300 flex items-start gap-1.5 font-sans">
+                      <WifiOff size={13} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        {lang === 'it'
+                          ? 'Modalità offline: Google Drive richiede connessione internet. Usa la scheda File o POSIX / ID per i documenti locali.'
+                          : 'Offline mode: Google Drive requires internet. Use the Files tab or POSIX / ID for local documents.'}
+                      </span>
+                    </div>
+                  )}
+
                   {!driveUser ? (
                     <button
                       onClick={handleDriveSignIn}
-                      className="mt-3 w-full border border-gray-300 dark:border-zinc-700 hover:bg-gray-50 dark:hover:bg-zinc-800 rounded-xl py-2 px-3 transition-all cursor-pointer flex items-center justify-center gap-2"
+                      disabled={!isOnline}
+                      className={`mt-3 w-full border border-gray-300 dark:border-zinc-700 rounded-xl py-2 px-3 transition-all flex items-center justify-center gap-2 ${
+                        isOnline
+                          ? 'hover:bg-gray-50 dark:hover:bg-zinc-800 cursor-pointer'
+                          : 'opacity-45 cursor-not-allowed bg-gray-100 dark:bg-zinc-900'
+                      }`}
+                      title={!isOnline ? (lang === 'it' ? 'Non disponibile offline' : 'Unavailable offline') : undefined}
                     >
                       <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" className="w-4 h-4 shrink-0" style={{ display: 'block' }}>
                         <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
@@ -3503,9 +3648,10 @@ export default function App() {
                         <strong>{lang === 'it' ? 'Modelli Disponibili:' : 'Available Models:'}</strong>
                       </p>
                       <ul className="space-y-1 list-disc pl-4">
-                        <li><strong>⚡ Gemini 4 Hydrogen</strong> (<code>gemini-4-hydrogen</code>): {lang === 'it' ? 'Veloce e ottimizzato per il Free Tier.' : 'Fast and optimized for the Free Tier.'}</li>
+                        <li><strong>⚡ Gemini Helium (Elio)</strong> (<code>gemini-helium</code>): {lang === 'it' ? 'Predefinito veloce e ottimizzato per il Free Tier.' : 'Fast default optimized for the Free Tier.'}</li>
                         <li><strong>🧠 Gemini 4 Neon</strong> (<code>gemini-4-neon</code>): {lang === 'it' ? 'Testi complessi, codice e analisi STEM avanzata.' : 'Complex text, coding, and advanced STEM analysis.'}</li>
                         <li><strong>🔥 Gemini 4 Carbon</strong> (<code>gemini-4-carbon</code>): {lang === 'it' ? 'Modello ammiraglia per ragionamento profondo e architettura.' : 'Flagship model for deep reasoning and architecture.'}</li>
+                        <li><strong>🔄 {lang === 'it' ? 'Aggiornamento Dinamico' : 'Dynamic Sync'}</strong>: {lang === 'it' ? 'Usa il pulsante di aggiornamento o Impostazioni → Aggiungi ID modello per usare qualsiasi futuro modello senza modificare il codice.' : 'Use the refresh button or Settings → Custom Model ID to adopt any future model without editing code.'}</li>
                       </ul>
                       <p className="mt-2">
                         <strong>{lang === 'it' ? 'Gemini Gems (Profili AI):' : 'Gemini Gems (AI Profiles):'}</strong><br />
@@ -3518,7 +3664,8 @@ export default function App() {
                       </p>
                       <ul className="space-y-1 list-disc pl-4">
                         <li><code>:ai &lt;prompt&gt;</code> / <code>:gem &lt;prompt&gt;</code> {lang === 'it' ? 'Applica istruzione al testo' : 'Apply instruction to text'}</li>
-                        <li><code>:gem model hydrogen|neon|carbon</code> {lang === 'it' ? 'Cambia modello AI attivo' : 'Switch active AI model'}</li>
+                        <li><code>:gem model &lt;id&gt;</code> {lang === 'it' ? 'Cambia modello (es. helium, neon, carbon o qualsiasi ID gemini-*)' : 'Switch model (e.g. helium, neon, carbon or any gemini-* ID)'}</li>
+                        <li><code>:gem models refresh</code> {lang === 'it' ? 'Aggiorna elenco modelli direttamente dall\'API Gemini' : 'Refresh model catalog directly from Gemini API'}</li>
                         <li><code>:tr &lt;lang&gt;</code> {lang === 'it' ? 'Traduci (es. :tr it)' : 'Translate (e.g. :tr it)'}</li>
                         <li><code>:lat &lt;tema&gt;</code> {lang === 'it' ? 'Testo segnaposto (es. standard)' : 'Placeholder (e.g. standard)'}</li>
                       </ul>
@@ -4119,7 +4266,7 @@ export default function App() {
       />
 
       {/* Settings & Gemini Key Modal */}
-              <SettingsModal
+        <SettingsModal
           isOpen={isSettingsModalOpen}
           onClose={() => setIsSettingsModalOpen(false)}
           lang={lang}
@@ -4127,11 +4274,15 @@ export default function App() {
           showLineNumbers={showLineNumbers}
           setShowLineNumbers={setShowLineNumbers}
           syntaxHighlightOn={syntaxHighlightOn}
-            setSyntaxHighlightOn={setSyntaxHighlightOn}
+          setSyntaxHighlightOn={setSyntaxHighlightOn}
           editorFontSize={editorFontSize}
           setEditorFontSize={setEditorFontSize}
-                    onOpenAiProfilesModal={() => setIsAiProfilesModalOpen(true)}
+          onOpenAiProfilesModal={() => setIsAiProfilesModalOpen(true)}
           showToast={showToast}
+          isOnline={isOnline}
+          isOfflineReady={isOfflineReady}
+          needPwaRefresh={needPwaRefresh}
+          onApplyPwaUpdate={applyPwaUpdate}
         />
         <AiProfilesModal
           isOpen={isAiProfilesModalOpen}
