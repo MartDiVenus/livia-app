@@ -232,6 +232,10 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
   };
 
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const currentAppUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname.replace(/\/index\.html$/, '').replace(/\/+$/, '')}`
+      : '';
 
   const handleCheckAndConnectBridge = async (openInputIfReady = true) => {
     setBridgeStatus('checking');
@@ -271,11 +275,11 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
   const handleCopyBridgeCommand = async (kind: 'quick' | 'systemd' | 'livia-open' | 'apri') => {
     const cmd =
       kind === 'quick'
-        ? generateQuickStartCommand({ port: bridgeConfig.port, token: bridgeConfig.token, origin: currentOrigin })
+        ? generateQuickStartCommand({ port: bridgeConfig.port, token: bridgeConfig.token, origin: currentOrigin, appUrl: currentAppUrl })
         : kind === 'systemd'
-        ? generateSystemdInstallCommand({ port: bridgeConfig.port, token: bridgeConfig.token, origin: currentOrigin })
+        ? generateSystemdInstallCommand({ port: bridgeConfig.port, token: bridgeConfig.token, origin: currentOrigin, appUrl: currentAppUrl })
         : kind === 'livia-open'
-        ? generateLiviaOpenInstallCommand({ port: bridgeConfig.port, origin: currentOrigin })
+        ? generateLiviaOpenInstallCommand({ port: bridgeConfig.port, origin: currentAppUrl })
         : generateFileManagerApriRules();
     try {
       await navigator.clipboard.writeText(cmd);
@@ -1112,8 +1116,8 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
 
               <p className="text-[11px] text-zinc-300 leading-relaxed">
                 {isIt
-                  ? 'Installa lo script livia-open (già incluso anche nei comandi Bridge sopra) e aggiungi le righe sotto in [apri]: premendo x su un file si apre subito una nuova finestra LiViA dedicata con salvataggio diretto (:w), gestendo spazi e caratteri speciali (#, &, %).'
-                  : 'Install the livia-open launcher (also bundled in the Bridge commands above) and add the lines below to [apri]: pressing x on any file opens a dedicated new LiViA window with direct disk saving (:w), safely handling spaces and special characters (#, &, %).'}
+                  ? 'Se hai già usato "Auto-avvio systemd" o "Copia comando xterm" sopra, il file eseguibile ~/.local/bin/livia-open (è un file Python eseguibile, NON una cartella) è già stato installato automaticamente insieme a livia-bridge.py: ti basta copiare le righe [apri] qui sotto. Il pulsante "Copia installa livia-open" serve solo per installare o aggiornare livia-open da solo.'
+                  : 'If you already ran "systemd auto-start" or "Copy terminal command" above, the executable file ~/.local/bin/livia-open (an executable Python file, NOT a folder) was already installed automatically alongside livia-bridge.py: just copy the [apri] rules below. "Copy install livia-open" is only needed to install or update livia-open standalone.'}
               </p>
 
               <pre className="p-2.5 rounded-lg bg-zinc-950/90 border border-zinc-800 text-[11px] font-mono text-emerald-200 overflow-x-auto leading-relaxed select-all">
@@ -1150,7 +1154,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                   onClick={() =>
                     downloadLiviaOpenScript({
                       port: bridgeConfig.port,
-                      origin: currentOrigin,
+                      origin: currentAppUrl,
                     })
                   }
                   className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"

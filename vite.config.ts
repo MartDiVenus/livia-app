@@ -6,36 +6,29 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
-    base: '/',
+    base: process.env.VITE_BASE_PATH || '/',
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'prompt',
         injectRegister: false,
-        includeAssets: [
-          'apple-touch-icon.png',
-          'logo.svg',
-          'logo-192x192.png',
-          'logo-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
         manifest: {
-          id: '/',
+          id: './',
           name: 'LiViA Editor™',
           short_name: 'LiViA',
           description: 'LiViA Editor - Offline-Ready Vim Text & Code Editor',
           theme_color: '#111827',
           background_color: '#111827',
           display: 'standalone',
-          start_url: '/',
-          scope: '/',
+          start_url: './',
+          scope: './',
           launch_handler: {
             client_mode: ['navigate-new', 'auto'],
           },
           file_handlers: [
             {
-              action: '/',
+              action: './',
               accept: {
                 'text/markdown': ['.md', '.markdown', '.mkd'],
                 'text/plain': ['.txt', '.text', '.log', '.cfg', '.conf', '.ini', '.env', '.lvarc', '.csv'],
@@ -64,19 +57,19 @@ export default defineConfig(() => {
           ],
           icons: [
             {
-              src: '/logo-192x192.png',
+              src: 'logo-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/logo-512x512.png',
+              src: 'logo-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: 'pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -89,7 +82,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,txt}'],
           globIgnores: ['**/assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 10000000,
-          navigateFallback: '/index.html',
+          navigateFallback: 'index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/privacy/, /^\/log-error/],
           runtimeCaching: [
             {

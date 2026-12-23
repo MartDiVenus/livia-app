@@ -13,22 +13,30 @@ LiViA è ora esclusivamente una PWA. Questo significa:
 
 ## 2. Pubblicazione su GitHub Pages
 
-Puoi esportare ed eseguire il deployment dell'app gratuitamente utilizzando **GitHub Pages**. 
+Puoi eseguire il deployment dell'app gratuitamente utilizzando **GitHub Pages**.
 
-### Passi per il deployment:
-1. Installa le dipendenze:
+### Metodo 1 — Automatico via GitHub Actions (Consigliato)
+Il repository include già `.github/workflows/deploy.yml` (configurato con **Node.js 22**, rilevamento automatico del `base_path` tramite `actions/configure-pages@v5` e file `.nojekyll`):
+1. Nel repository GitHub apri **Settings → Pages → Build and deployment**.
+2. Imposta **Source** su **GitHub Actions**.
+3. Esegui un push sul ramo `main` (oppure avvia manualmente il workflow **Deploy to GitHub Pages** nella scheda **Actions**).
+
+### Metodo 2 — Build manuale (ramo `gh-pages` / sottocartella)
+Se pubblichi manualmente `dist/` su un URL di progetto (es. `https://<utente>.github.io/livia-app/`), devi obbligatoriamente specificare `--base` con il nome del repository:
+1. Installa le dipendenze (richiede **Node.js 22+**):
    ```bash
    npm install
    ```
-2. Effettua la build della PWA:
+2. Compila la PWA con il percorso base del repository e crea `.nojekyll`:
    ```bash
-   npm run build
+   npx vite build --base=/livia-app/
+   touch dist/.nojekyll
    ```
-   *Questo genererà la cartella `dist/` contenente i file statici.*
-3. Usa la funzionalità di GitHub Pages o un workflow Actions dedicato per pubblicare la directory `dist/` sul ramo `gh-pages` o nel tuo ambiente di hosting preferito.
+   *(Usa `npm run build` semplice solo per domini radice `/` o server locale `localhost:3000`.)*
+3. Pubblica il contenuto della cartella `dist/` sul ramo `gh-pages`.
 
 ---
 
 ## 3. Requisiti di Versione NodeJS
 
-- **In Locale:** È sufficiente avere installato **Node.js 22+** (o Node.js 24+).
+- **In Locale e su GitHub Actions:** **Node.js 22+** (richiesto da `@google/genai`).

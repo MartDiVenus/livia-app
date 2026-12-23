@@ -863,9 +863,10 @@ export function generateLiviaOpenInstallCommand(params: {
   const openB64 = encodeUtf8Base64(openScript);
   return [
     'mkdir -p ~/.local/bin',
+    '([ -d ~/.local/bin/livia-open ] && rmdir ~/.local/bin/livia-open 2>/dev/null || true)',
     `printf '%s' '${openB64}' | base64 -d > ~/.local/bin/livia-open`,
     'chmod 700 ~/.local/bin/livia-open',
-    'echo "livia-open installato in ~/.local/bin/livia-open"',
+    'echo "File eseguibile livia-open installato: ~/.local/bin/livia-open"',
   ].join(' && ');
 }
 
@@ -902,20 +903,25 @@ export function generateQuickStartCommand(params: {
   port: number;
   token: string;
   origin: string;
+  appUrl?: string;
 }): string {
   const script = generateLocalBridgePythonScript(params);
   const b64 = encodeUtf8Base64(script);
-  const openScript = generateLiviaOpenPythonScript({ port: params.port, origin: params.origin });
+  const openScript = generateLiviaOpenPythonScript({
+    port: params.port,
+    origin: params.appUrl || params.origin,
+  });
   const openB64 = encodeUtf8Base64(openScript);
   return [
     'mkdir -p ~/.local/bin',
+    '([ -d ~/.local/bin/livia-open ] && rmdir ~/.local/bin/livia-open 2>/dev/null || true)',
     `printf '%s' '${b64}' | base64 -d > ~/.local/bin/livia-bridge.py`,
     'chmod 700 ~/.local/bin/livia-bridge.py',
     `printf '%s' '${openB64}' | base64 -d > ~/.local/bin/livia-open`,
     'chmod 700 ~/.local/bin/livia-open',
     'pkill -f livia-bridge.py 2>/dev/null || true',
     'nohup python3 ~/.local/bin/livia-bridge.py >/tmp/livia-bridge.log 2>&1 &',
-    `sleep 0.4 && echo "LiViA Bridge + livia-open pronti su 127.0.0.1:${params.port}"`,
+    `sleep 0.4 && echo "LiViA Bridge + file eseguibile livia-open pronti in ~/.local/bin (porta 127.0.0.1:${params.port})"`,
   ].join(' && ');
 }
 
@@ -923,10 +929,14 @@ export function generateSystemdInstallCommand(params: {
   port: number;
   token: string;
   origin: string;
+  appUrl?: string;
 }): string {
   const script = generateLocalBridgePythonScript(params);
   const b64 = encodeUtf8Base64(script);
-  const openScript = generateLiviaOpenPythonScript({ port: params.port, origin: params.origin });
+  const openScript = generateLiviaOpenPythonScript({
+    port: params.port,
+    origin: params.appUrl || params.origin,
+  });
   const openB64 = encodeUtf8Base64(openScript);
   const unit = [
     '[Unit]',
@@ -944,6 +954,7 @@ export function generateSystemdInstallCommand(params: {
   const unitB64 = encodeUtf8Base64(unit);
   return [
     'mkdir -p ~/.local/bin ~/.config/systemd/user',
+    '([ -d ~/.local/bin/livia-open ] && rmdir ~/.local/bin/livia-open 2>/dev/null || true)',
     `printf '%s' '${b64}' | base64 -d > ~/.local/bin/livia-bridge.py`,
     'chmod 700 ~/.local/bin/livia-bridge.py',
     `printf '%s' '${openB64}' | base64 -d > ~/.local/bin/livia-open`,

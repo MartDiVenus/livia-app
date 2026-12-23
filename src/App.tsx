@@ -3937,59 +3937,69 @@ export default function App() {
                     <div className="p-3 space-y-2.5 text-[10.5px] border-t border-teal-100 dark:border-[#2D2D2D] text-gray-700 dark:text-zinc-300">
                       <div>
                         <p className="font-bold text-gray-800 dark:text-zinc-200 mb-1">
-                          {lang === 'it' ? 'Avvio da Terminale Linux (livia-open):' : 'Launch from Linux Terminal (livia-open):'}
+                          {lang === 'it'
+                            ? '1. Installazione (file in ~/.local/bin/, NON cartelle):'
+                            : '1. Setup (executable files in ~/.local/bin/, NOT folders):'}
                         </p>
-                        <pre className="p-2 rounded-lg bg-gray-900 text-emerald-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
-{lang === 'it'
-  ? `python3 scripts/livia-open.py 'file da aprire.md'\nlivia-open 'file da aprire.md'\nlivia-open ./appunti.txt ../relazione.tex`
-  : `python3 scripts/livia-open.py 'file to open.md'\nlivia-open 'file to open.md'\nlivia-open ./notes.txt ../report.tex`}
-                        </pre>
-                        <ul className="space-y-1 list-disc pl-4 mt-1.5 leading-snug">
+                        <ul className="space-y-1 list-disc pl-4 leading-snug">
                           <li>
+                            <strong>{lang === 'it' ? 'Auto-avvio systemd (consigliato):' : 'systemd auto-start (recommended):'}</strong>{' '}
                             {lang === 'it'
-                              ? 'Supporta percorsi relativi, spazi e caratteri speciali (#, &, %, ?).'
-                              : 'Supports relative paths, spaces, and special characters (#, &, %, ?).'}
+                              ? 'in un colpo solo crea i due file eseguibili ~/.local/bin/livia-bridge.py e ~/.local/bin/livia-open + il servizio utente systemd. Non serve creare cartelle né reinstallare livia-open.'
+                              : 'in one step creates both executable files ~/.local/bin/livia-bridge.py and ~/.local/bin/livia-open + the systemd user service. No manual folders or extra installs needed.'}
                           </li>
                           <li>
+                            <strong>{lang === 'it' ? 'Attenzione:' : 'Important:'}</strong>{' '}
                             {lang === 'it'
-                              ? 'Più file insieme aprono ciascuno una nuova finestra LiViA dedicata.'
-                              : 'Multiple files open one dedicated LiViA window per file.'}
+                              ? '~/.local/bin/livia-open è un FILE eseguibile Python (senza estensione .py), NON una cartella.'
+                              : '~/.local/bin/livia-open is an executable Python FILE (without .py extension), NOT a folder.'}
                           </li>
                           <li>
+                            <strong>{lang === 'it' ? 'Solo dai sorgenti (manuale):' : 'Manual from source:'}</strong>{' '}
                             {lang === 'it'
-                              ? 'Avvia da solo livia-bridge.py se fermo e libera subito il terminale.'
-                              : 'Auto-starts livia-bridge.py if stopped and detaches immediately.'}
-                          </li>
-                          <li>
-                            {lang === 'it'
-                              ? 'Variabili opzionali: LIVIA_ORIGIN, LIVIA_BRIDGE_PORT, LIVIA_BROWSER.'
-                              : 'Optional env vars: LIVIA_ORIGIN, LIVIA_BRIDGE_PORT, LIVIA_BROWSER.'}
+                              ? 'usa python3 scripts/livia-open.py \'file\' oppure copia lo script come file in ~/.local/bin/livia-open.'
+                              : 'run python3 scripts/livia-open.py \'file\' or copy it as the file ~/.local/bin/livia-open.'}
                           </li>
                         </ul>
                       </div>
 
                       <div className="pt-2 border-t border-gray-100 dark:border-[#2D2D2D]">
                         <p className="font-bold text-gray-800 dark:text-zinc-200 mb-1">
-                          {lang === 'it' ? 'File Manager (sezione [apri] con {}):' : 'File Manager ([apri] section with {}):'}
+                          {lang === 'it' ? '2. Avvio da Terminale & File Manager ([apri]):' : '2. Terminal & File Manager ([apri]) Launch:'}
                         </p>
-                        <pre className="p-2 rounded-lg bg-gray-900 text-teal-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
-{`md = livia-open {}\ntxt = livia-open {}\ntex = livia-open {}\ndocx = livia-open {}`}
+                        <pre className="p-2 rounded-lg bg-gray-900 text-emerald-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
+{lang === 'it'
+  ? `livia-open 'file da aprire.md'\nlivia-open ./appunti.txt ../relazione.tex`
+  : `livia-open 'file to open.md'\nlivia-open ./notes.txt ../report.tex`}
                         </pre>
-                        <p className="mt-1.5 leading-snug">
-                          {lang === 'it'
-                            ? 'Supporta anche apertura via URL (?file=/percorso/file) e associazione PWA nativa ("Apri con" -> LiViA).'
-                            : 'Also supports URL launch (?file=/path/to/file) and native PWA File Handling ("Open with" -> LiViA).'}
-                        </p>
+                        <pre className="mt-1.5 p-2 rounded-lg bg-gray-900 text-teal-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
+{`[apri]\nmd   = livia-open {}\ntxt  = livia-open {}\ntex  = livia-open {}\ndocx = livia-open {}`}
+                        </pre>
+                        <ul className="space-y-1 list-disc pl-4 mt-1.5 leading-snug">
+                          <li>
+                            {lang === 'it'
+                              ? 'Gestisce percorsi relativi, spazi e caratteri speciali (#, &, %, ?); ogni file apre una finestra LiViA dedicata e libera subito il terminale.'
+                              : 'Handles relative paths, spaces, and special chars (#, &, %, ?); each file opens a dedicated LiViA window and detaches immediately.'}
+                          </li>
+                          <li>
+                            {lang === 'it'
+                              ? 'Variabili opzionali: LIVIA_ORIGIN, LIVIA_BRIDGE_PORT, LIVIA_BROWSER. Supporta anche ?file=/percorso e PWA "Apri con".'
+                              : 'Optional env vars: LIVIA_ORIGIN, LIVIA_BRIDGE_PORT, LIVIA_BROWSER. Also supports ?file=/path and PWA "Open with".'}
+                          </li>
+                        </ul>
                       </div>
 
                       <div className="pt-2 border-t border-gray-100 dark:border-[#2D2D2D]">
                         <p className="font-bold text-gray-800 dark:text-zinc-200 mb-1">
-                          {lang === 'it' ? 'POSIX Bridge & Modalità Offline (PWA):' : 'POSIX Bridge & Offline Mode (PWA):'}
+                          {lang === 'it' ? '3. Verifica, Diagnostica (senza sudo) & Offline:' : '3. Verification, Diagnostics (no sudo) & Offline:'}
                         </p>
-                        <p className="leading-snug">
+                        <pre className="p-2 rounded-lg bg-gray-900 text-amber-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
+{`systemctl --user status livia-bridge\nls -lh ~/.local/bin/livia-*\nwhich livia-open`}
+                        </pre>
+                        <p className="mt-1.5 leading-snug">
                           {lang === 'it'
-                            ? 'Con livia-bridge.py attivo su 127.0.0.1:41937, i comandi :e, :r, :tear e :w leggono e salvano direttamente su disco in $HOME senza finestre del browser e anche al 100% offline (solo AI/Drive si mettono in pausa senza rete).'
-                            : 'With livia-bridge.py running on 127.0.0.1:41937, :e, :r, :tear, and :w read and save directly on disk inside $HOME with zero browser dialogs and 100% offline (only AI/Drive pause without network).'}
+                            ? 'Con il bridge attivo su 127.0.0.1:41937, :e, :r, :tear e :w leggono e salvano direttamente su disco in $HOME anche al 100% offline (solo AI/Drive si mettono in pausa senza rete). Se ls -lh mostra una cartella (d...) per livia-open, rimuovila con rmdir ~/.local/bin/livia-open e riesegui il comando da POSIX / ID.'
+                            : 'With the bridge active on 127.0.0.1:41937, :e, :r, :tear, and :w read and save directly on disk inside $HOME even 100% offline (only AI/Drive pause without network). If ls -lh shows a directory (d...) for livia-open, remove it with rmdir ~/.local/bin/livia-open and re-run from POSIX / ID.'}
                         </p>
                       </div>
 

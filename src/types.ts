@@ -234,52 +234,94 @@ On Linux desktops, LiViA integrates directly with your local filesystem,
 terminal, and custom file manager without browser save/open dialogs and even
 when completely offline.
 
-A. Local POSIX Bridge (livia-bridge.py):
-- Local loopback daemon (http://127.0.0.1:41937) granting LiViA direct disk
-  read/write access inside $HOME for :e, :r, :tear, and :w.
-- One-click setup: click "POSIX / ID" in the top toolbar to copy the xterm
-  installation command or install the systemd user auto-start service
-  (~/.local/bin/livia-bridge.py).
-- Runs 100% locally and works completely offline.
+A. What Gets Installed (Files, NOT Folders!):
+Inside the standard user folder ~/.local/bin/ (already in Linux $PATH),
+LiViA installs TWO standalone Python 3 executable FILES:
+  1) ~/.local/bin/livia-bridge.py
+     -> Local loopback daemon (http://127.0.0.1:41937) enabling direct disk
+        read/write inside $HOME for :e, :r, :tear, and :w (100% offline).
+  2) ~/.local/bin/livia-open
+     -> Executable Python 3 launcher FILE (chmod 700, with #!/usr/bin/env python3,
+        saved WITHOUT the .py extension so you can type 'livia-open file.txt').
+        IMPORTANT: ~/.local/bin/livia-open is a FILE, NOT a directory! Do NOT
+        create a folder named ~/.local/bin/livia-open/.
+  3) ~/.config/systemd/user/livia-bridge.service (only with systemd auto-start)
+     -> User-level systemd service that starts livia-bridge.py at login.
 
-B. Launching Files from Terminal (livia-open / scripts/livia-open.py):
-- Run directly with Python 3 (no external dependencies required):
-    python3 scripts/livia-open.py 'file to open.md'
-- Or install the executable launcher to ~/.local/bin/livia-open from the
-  "POSIX / ID" dialog and invoke it from any folder:
+B. How to Install (Choose ONE Method in "POSIX / ID" in the Top Bar):
+  Option 1 — RECOMMENDED (All-in-One + Auto-Start at Login):
+    Click "systemd auto-start" in POSIX / ID and paste the command into a
+    terminal. In ONE single step it automatically creates and configures:
+      • ~/.local/bin/livia-bridge.py
+      • ~/.local/bin/livia-open
+      • ~/.config/systemd/user/livia-bridge.service (enabled & started now)
+    Nothing else is needed: do NOT manually create folders or reinstall
+    livia-open afterwards. Then click "Verify & Connect" in POSIX / ID.
+
+  Option 2 — Quick Start (Without systemd):
+    Click "Copy terminal command" in POSIX / ID and paste into xterm.
+    It installs BOTH ~/.local/bin/livia-bridge.py and ~/.local/bin/livia-open
+    and starts the bridge in the background (nohup). After a reboot, running
+    livia-open will automatically restart the bridge in the background if off.
+
+  Option 3 — Standalone Launcher / Manual Run from Source Code:
+    • The "Copy install livia-open" button in POSIX / ID is ONLY needed if you
+      want to install or update the ~/.local/bin/livia-open file by itself.
+    • If you cloned the LiViA source repository and did NOT install via
+      POSIX / ID, you can either run the script directly with Python 3:
+        python3 scripts/livia-open.py 'file to open.md'
+      or install it manually into the ~/.local/bin/ folder as the file
+      'livia-open':
+        mkdir -p ~/.local/bin
+        cp scripts/livia-open.py ~/.local/bin/livia-open
+        chmod 700 ~/.local/bin/livia-open
+
+C. Launching Files from Terminal:
     livia-open 'file to open.md'
     livia-open ./notes.txt ../report.tex
 - Capabilities:
-  • Automatically resolves relative paths (., .., ~) to absolute paths.
+  • Resolves relative paths (., .., ~) to absolute paths automatically.
   • Safely encodes spaces and special characters (#, &, %, ?, accents).
-  • Accepts multiple files on one command line (opens one dedicated LiViA
-    window per file so each file stays isolated).
+  • Accepts multiple files at once (opens one dedicated LiViA window per file).
   • Auto-starts ~/.local/bin/livia-bridge.py in the background if stopped.
-  • Launches the browser detached so your terminal prompt returns immediately.
+  • Detaches cleanly so your terminal prompt returns immediately.
 - Optional environment variables:
   • LIVIA_ORIGIN       : Override LiViA URL (e.g. http://localhost:3000)
   • LIVIA_BRIDGE_PORT  : Override POSIX Bridge port (default: 41937)
   • LIVIA_BROWSER      : Force browser binary (e.g. chromium, google-chrome)
+- If your shell prints "livia-open: command not found", add ~/.local/bin to
+  your $PATH (export PATH="$HOME/.local/bin:$PATH" in ~/.bashrc or ~/.profile)
+  or call ~/.local/bin/livia-open directly.
 
-C. File Manager Integration ([apri] & {} placeholder):
+D. File Manager Integration ([apri] & {} placeholder):
 - In file managers that map extensions to shell commands using {} as the
   selected file placeholder (e.g. [apri] section), add:
-    md = livia-open {}
-    txt = livia-open {}
-    tex = livia-open {}
+    md   = livia-open {}
+    txt  = livia-open {}
+    tex  = livia-open {}
     docx = livia-open {}
-- Ready-to-copy [apri] rules and the one-line installer are available in the
-  "POSIX / ID" window inside LiViA.
-- You can also open any local file via URL query parameter (?file=/abs/path)
-  when the POSIX Bridge is running, or via native OS PWA File Handling
-  ("Open with" -> LiViA).
+- Ready-to-copy [apri] rules are available inside the "POSIX / ID" dialog.
+- Direct URL launch (?file=/abs/path) with POSIX Bridge active and native OS
+  PWA File Handling ("Open with" -> LiViA) are also supported.
 
-D. Offline Mode (PWA):
+E. Verification & Troubleshooting Commands (No sudo!):
+- Check systemd user service status (ALWAYS with --user, NEVER with sudo):
+    systemctl --user status livia-bridge
+- Restart the bridge service / read last 20 log lines:
+    systemctl --user restart livia-bridge
+    journalctl --user -u livia-bridge -n 20
+- If started with Quick Start (nohup) instead of systemd:
+    pgrep -af livia-bridge.py
+- Verify that both installed items are non-empty executable files (not dirs):
+    ls -lh ~/.local/bin/livia-*
+    which livia-open
+
+F. Offline Mode (PWA):
 - Once installed as a PWA, LiViA runs fully offline (Vim editing, Markdown/
   LaTeX preview, PDF/DOCX/MD export, local files, and Local POSIX Bridge).
 - When disconnected, a discrete "Offline" badge appears in the top bar;
-  cloud-only services (Gemini AI, Google Drive/Docs, Import URL) are paused
-  with a clear notice and resume automatically once back online.
+  cloud-only services (Gemini AI, Google Drive/Docs, Import URL) pause with a
+  clear notice and resume automatically once back online.
 
 ------------------------------------------------------------------------------
 9. LOCALHOST SERVER SETUP & WEB APP (PWA) INSTALLATION
@@ -288,7 +330,7 @@ To run LiViA privately on your local machine without using or exposing the publi
 Google server URL (reducing cloud load and ensuring offline capability):
 
 1. Prerequisites:
-   - Node.js (version 18 or higher) and npm installed on your system.
+   - Node.js (version 22 or higher) and npm installed on your system.
 
 2. Setup & Launch Local Server:
    - Extract the LiViA source package or clone the repository to a local folder.
@@ -317,11 +359,21 @@ LiViA is built exclusively as a Progressive Web App (PWA). This means:
 - Universal compatibility: Runs natively in any modern browser on any OS.
 - Offline support: Utilizes Service Workers to cache resources and work completely offline.
 
-How to deploy on GitHub Pages:
-1. Ensure your dependencies are installed (npm install).
-2. Build the production PWA (npm run build).
-3. The generated 'dist' folder contains everything needed to deploy.
-4. Deploy the 'dist' folder to your gh-pages branch or preferred static hosting.
+How to deploy on GitHub Pages (Recommended — Automatic GitHub Actions):
+1. Push your repository to GitHub (includes .github/workflows/deploy.yml,
+   already configured with Node.js 22 and automatic subpath detection).
+2. In your GitHub repository go to: Settings -> Pages -> Build and deployment
+   and set Source to: "GitHub Actions".
+3. Push to 'main' (or run the "Deploy to GitHub Pages" workflow manually).
+
+Manual build for a GitHub Pages subpath (e.g. https://user.github.io/livia-app/):
+1. Ensure Node.js 22+ is installed and run: npm install
+2. Build with the repository subpath base (NEVER plain 'npm run build' for a
+   project subpath, or JS/CSS/PWA paths will 404!):
+     npx vite build --base=/livia-app/
+     touch dist/.nojekyll
+3. Publish the contents of 'dist/' to your gh-pages branch.
+   (Use plain 'npm run build' only for root domains or localhost.)
 
 ------------------------------------------------------------------------------
 11. TROUBLESHOOTING (Android Updates)
@@ -735,48 +787,96 @@ Su sistemi Linux, LiViA si integra direttamente con il filesystem locale, il
 terminale e il tuo file manager senza finestre di dialogo del browser e anche
 in modalità completamente offline.
 
-A. POSIX Bridge Locale (livia-bridge.py):
-- Demone locale su loopback (http://127.0.0.1:41937) che permette a LiViA di
-  leggere e salvare file direttamente su disco dentro $HOME tramite :e, :r,
-  :tear e :w senza finestre di selezione del browser.
-- Configurazione rapida: clicca "POSIX / ID" nella barra in alto per copiare
-  il comando xterm di installazione oppure attivare l'auto-avvio systemd utente
-  (~/.local/bin/livia-bridge.py).
-- Gira al 100% in locale e funziona anche senza connessione Internet.
+A. Cosa Viene Installato (FILE eseguibili, NON cartelle!):
+Dentro la cartella standard utente ~/.local/bin/ (già presente nel $PATH di
+Linux), LiViA installa DUE file eseguibili Python 3 autonomi:
+  1) ~/.local/bin/livia-bridge.py
+     -> Demone locale su loopback (http://127.0.0.1:41937) che permette a
+        LiViA di leggere e salvare direttamente su disco dentro $HOME con
+        :e, :r, :tear e :w (funziona al 100% anche offline).
+  2) ~/.local/bin/livia-open
+     -> FILE eseguibile Python 3 del launcher (chmod 700, con shebang
+        #!/usr/bin/env python3, salvato SENZA estensione .py così puoi
+        digitare semplicemente 'livia-open a.txt').
+        ATTENZIONE: ~/.local/bin/livia-open è un FILE, NON una cartella!
+        Non devi creare nessuna cartella chiamata ~/.local/bin/livia-open/.
+  3) ~/.config/systemd/user/livia-bridge.service (solo con Auto-avvio systemd)
+     -> Servizio systemd utente che avvia livia-bridge.py a ogni login.
 
-B. Avvio File da Terminale (livia-open / scripts/livia-open.py):
-- Esecuzione diretta con Python 3 (nessuna dipendenza esterna richiesta):
-    python3 scripts/livia-open.py 'file da aprire.md'
-- Oppure installa il comando eseguibile in ~/.local/bin/livia-open dalla
-  finestra "POSIX / ID" per lanciarlo da qualsiasi cartella:
+B. Come Installare (Scegli UN solo metodo da "POSIX / ID" in alto):
+  Metodo 1 — CONSIGLIATO (Tutto automatico + avvio al login):
+    Clicca "Auto-avvio systemd" in POSIX / ID e incolla il comando nel
+    terminale. In UN solo passaggio installa e avvia automaticamente tutto:
+      • ~/.local/bin/livia-bridge.py
+      • ~/.local/bin/livia-open
+      • ~/.config/systemd/user/livia-bridge.service (abilitato e avviato)
+    Non serve fare altro: NON devi creare cartelle a mano né rieseguire
+    l'installazione di livia-open. Clicca poi "Verifica & Connetti".
+
+  Metodo 2 — Avvio Rapido (senza systemd):
+    Clicca "Copia comando xterm" in POSIX / ID e incollalo nel terminale.
+    Installa SIA ~/.local/bin/livia-bridge.py SIA ~/.local/bin/livia-open e
+    avvia subito il bridge in background (nohup). Al riavvio del PC il bridge
+    ripartirà comunque automaticamente appena lanci livia-open.
+
+  Metodo 3 — Solo Launcher oppure Uso Manuale dai Sorgenti:
+    • Il pulsante "Copia installa livia-open" in POSIX / ID serve SOLO se vuoi
+      installare o aggiornare unicamente il file ~/.local/bin/livia-open senza
+      toccare il bridge/systemd.
+    • Se hai scaricato i sorgenti di LiViA e NON hai installato tramite
+      POSIX / ID, puoi eseguire lo script direttamente con Python 3:
+        python3 scripts/livia-open.py 'file da aprire.md'
+      oppure copiarlo a mano nella cartella ~/.local/bin/ come file eseguibile
+      chiamato 'livia-open' (NON dentro una sottocartella livia-open!):
+        mkdir -p ~/.local/bin
+        cp scripts/livia-open.py ~/.local/bin/livia-open
+        chmod 700 ~/.local/bin/livia-open
+
+C. Avvio File da Terminale:
     livia-open 'file da aprire.md'
     livia-open ./appunti.txt ../relazione.tex
 - Funzionalità principali:
-  • Risolve automaticamente i percorsi relativi (., .., ~) in percorsi assoluti.
+  • Risolve automaticamente percorsi relativi (., .., ~) in percorsi assoluti.
   • Gestisce correttamente spazi, accenti e caratteri speciali (#, &, %, ?).
-  • Accetta più file sulla stessa riga di comando (apre una finestra LiViA
-    dedicata per ciascun file, senza mescolare o sovrascrivere sessioni).
+  • Accetta più file sulla stessa riga (apre una finestra LiViA dedicata per
+    ciascun file, senza mescolare o sovrascrivere sessioni).
   • Avvia automaticamente ~/.local/bin/livia-bridge.py in background se fermo.
-  • Lancia il browser in modalità sganciata senza bloccare il terminale.
+  • Lancia il browser in modalità sganciata liberando subito il terminale.
 - Variabili d'ambiente opzionali:
   • LIVIA_ORIGIN       : Sovrascrive l'URL di LiViA (es. http://localhost:3000)
   • LIVIA_BRIDGE_PORT  : Sovrascrive la porta del POSIX Bridge (default: 41937)
   • LIVIA_BROWSER      : Forza un browser specifico (es. chromium, google-chrome)
+- Se il terminale risponde "livia-open: command not found", verifica che
+  ~/.local/bin sia nel $PATH (export PATH="$HOME/.local/bin:$PATH" in
+  ~/.bashrc o ~/.profile) oppure usa il percorso ~/.local/bin/livia-open.
 
-C. Integrazione File Manager (sezione [apri] e segnaposto {}):
+D. Integrazione File Manager (sezione [apri] e segnaposto {}):
 - Nei file manager che associano le estensioni a comandi shell usando {} come
   segnaposto del file selezionato (es. sezione [apri]), inserisci:
-    md = livia-open {}
-    txt = livia-open {}
-    tex = livia-open {}
+    md   = livia-open {}
+    txt  = livia-open {}
+    tex  = livia-open {}
     docx = livia-open {}
-- Le righe pronte da copiare per [apri] e il comando di installazione in una
-  riga sono sempre disponibili dentro la finestra "POSIX / ID" di LiViA.
-- È supportata anche l'apertura diretta tramite parametro URL (?file=/percorso)
-  con POSIX Bridge attivo, oppure tramite associazione PWA nativa del sistema
-  ("Apri con" -> LiViA).
+- Le righe pronte da copiare per [apri] sono sempre disponibili in "POSIX / ID".
+- Supporta anche apertura diretta via parametro URL (?file=/percorso) con
+  POSIX Bridge attivo e associazione PWA nativa ("Apri con" -> LiViA).
 
-D. Modalità Offline (PWA):
+E. Comandi di Verifica e Diagnostica (SENZA sudo!):
+- Controlla lo stato del servizio utente systemd (SEMPRE --user, MAI sudo):
+    systemctl --user status livia-bridge
+- Riavvia il servizio o leggi gli ultimi 20 log del bridge:
+    systemctl --user restart livia-bridge
+    journalctl --user -u livia-bridge -n 20
+- Se avviato con il comando rapido (nohup) invece di systemd:
+    pgrep -af livia-bridge.py
+- Verifica che entrambi siano FILE eseguibili non vuoti (non cartelle):
+    ls -lh ~/.local/bin/livia-*
+    which livia-open
+  (In ls -lh entrambi devono iniziare con -rwx------ e avere dimensione > 0 B;
+  se inizia con "d" è una cartella creata per errore: rimuovila con
+  "rmdir ~/.local/bin/livia-open" e riesegui il comando da POSIX / ID.)
+
+F. Modalità Offline (PWA):
 - Installata come PWA, LiViA funziona completamente offline (editing Vim,
   anteprima Markdown/LaTeX, esportazione PDF/DOCX/MD, file locali e POSIX
   Bridge).
@@ -792,7 +892,7 @@ né divulgare l'URL pubblico di Google (azzerando il carico sui server cloud e
 lavorando in completa privacy anche offline):
 
 1. Prerequisiti:
-   - Node.js (versione 18 o superiore) e npm installati nel sistema.
+   - Node.js (versione 22 o superiore) e npm installati nel sistema.
 
 2. Avvio del Server Locale:
    - Estrai il pacchetto sorgente di LiViA o clona il repository in una cartella.
@@ -821,11 +921,21 @@ LiViA è sviluppata esclusivamente come Progressive Web App (PWA). Questo signif
 - Compatibilità universale: Funziona nativamente in qualsiasi browser moderno su ogni OS.
 - Supporto offline: Sfrutta i Service Workers per l'utilizzo anche senza connessione.
 
-Come pubblicare su GitHub Pages:
-1. Assicurati che le dipendenze siano installate (npm install).
-2. Effettua la build della PWA (npm run build).
-3. La cartella 'dist' generata contiene tutti i file necessari.
-4. Pubblica il contenuto della cartella 'dist' sul tuo branch gh-pages o sull'hosting statico preferito.
+Come pubblicare su GitHub Pages (Consigliato — GitHub Actions automatico):
+1. Carica il repository su GitHub (include già .github/workflows/deploy.yml
+   configurato con Node.js 22 e rilevamento automatico del percorso base).
+2. Nel repository GitHub vai in: Settings -> Pages -> Build and deployment
+   e imposta Source su: "GitHub Actions".
+3. Fai push su 'main' (oppure avvia manualmente il workflow "Deploy to GitHub Pages").
+
+Build manuale per sottocartella GitHub Pages (es. https://utente.github.io/livia-app/):
+1. Assicurati di avere Node.js 22+ ed esegui: npm install
+2. Compila specificando il percorso base del repository (NON usare 'npm run build'
+   semplice su una sottocartella, altrimenti JS/CSS/PWA andranno in 404!):
+     npx vite build --base=/livia-app/
+     touch dist/.nojekyll
+3. Pubblica il contenuto di 'dist/' sul ramo gh-pages.
+   (Usa 'npm run build' semplice solo su domini radice o localhost.)
 
 ------------------------------------------------------------------------------
 11. RISOLUZIONE PROBLEMI (Aggiornamenti Android)
