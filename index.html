@@ -54,22 +54,16 @@
         origError.apply(console, args);
       };
 
-      // Self-heal stale PWA Service Worker cache ONLY when online (never reload-loop offline)
+      // One-shot recovery ONLY if a lazy JS chunk genuinely fails to load while online
       window.addEventListener('vite:preloadError', () => {
         if (navigator.onLine) {
+          try {
+            if (sessionStorage.getItem('livia_preload_reloaded') === '1') return;
+            sessionStorage.setItem('livia_preload_reloaded', '1');
+          } catch {}
           window.location.reload();
         }
       });
-
-      if ('serviceWorker' in navigator) {
-        let refreshing = false;
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-          if (!refreshing && navigator.onLine) {
-            refreshing = true;
-            window.location.reload();
-          }
-        });
-      }
     </script>
   </head>
 

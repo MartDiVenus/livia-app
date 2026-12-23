@@ -196,6 +196,7 @@ Editor Options (:set):
 - :he gem / :he key  : Jump directly to Gemini AI & API Key help section
 - :he vim / :he cmd  : Jump directly to Vim commands help section
 - :he drive          : Jump directly to Google Drive™ & Workspace help section
+- :he posix / :he cli: Open Terminal (livia-open), File Manager & POSIX Bridge guide
 
 ------------------------------------------------------------------------------
 6. CUSTOM CONFIGURATION (.lvarc)
@@ -227,8 +228,61 @@ How to open files in Google Drive™:
 Right-click any text or document file in Google Drive™ and select "Open with" -> "LiViA Editor".
 
 ------------------------------------------------------------------------------
+8. LINUX TERMINAL (livia-open), FILE MANAGER & LOCAL POSIX BRIDGE
 ------------------------------------------------------------------------------
-8. LOCALHOST SERVER SETUP & WEB APP (PWA) INSTALLATION
+On Linux desktops, LiViA integrates directly with your local filesystem,
+terminal, and custom file manager without browser save/open dialogs and even
+when completely offline.
+
+A. Local POSIX Bridge (livia-bridge.py):
+- Local loopback daemon (http://127.0.0.1:41937) granting LiViA direct disk
+  read/write access inside $HOME for :e, :r, :tear, and :w.
+- One-click setup: click "POSIX / ID" in the top toolbar to copy the xterm
+  installation command or install the systemd user auto-start service
+  (~/.local/bin/livia-bridge.py).
+- Runs 100% locally and works completely offline.
+
+B. Launching Files from Terminal (livia-open / scripts/livia-open.py):
+- Run directly with Python 3 (no external dependencies required):
+    python3 scripts/livia-open.py 'file to open.md'
+- Or install the executable launcher to ~/.local/bin/livia-open from the
+  "POSIX / ID" dialog and invoke it from any folder:
+    livia-open 'file to open.md'
+    livia-open ./notes.txt ../report.tex
+- Capabilities:
+  • Automatically resolves relative paths (., .., ~) to absolute paths.
+  • Safely encodes spaces and special characters (#, &, %, ?, accents).
+  • Accepts multiple files on one command line (opens one dedicated LiViA
+    window per file so each file stays isolated).
+  • Auto-starts ~/.local/bin/livia-bridge.py in the background if stopped.
+  • Launches the browser detached so your terminal prompt returns immediately.
+- Optional environment variables:
+  • LIVIA_ORIGIN       : Override LiViA URL (e.g. http://localhost:3000)
+  • LIVIA_BRIDGE_PORT  : Override POSIX Bridge port (default: 41937)
+  • LIVIA_BROWSER      : Force browser binary (e.g. chromium, google-chrome)
+
+C. File Manager Integration ([apri] & {} placeholder):
+- In file managers that map extensions to shell commands using {} as the
+  selected file placeholder (e.g. [apri] section), add:
+    md = livia-open {}
+    txt = livia-open {}
+    tex = livia-open {}
+    docx = livia-open {}
+- Ready-to-copy [apri] rules and the one-line installer are available in the
+  "POSIX / ID" window inside LiViA.
+- You can also open any local file via URL query parameter (?file=/abs/path)
+  when the POSIX Bridge is running, or via native OS PWA File Handling
+  ("Open with" -> LiViA).
+
+D. Offline Mode (PWA):
+- Once installed as a PWA, LiViA runs fully offline (Vim editing, Markdown/
+  LaTeX preview, PDF/DOCX/MD export, local files, and Local POSIX Bridge).
+- When disconnected, a discrete "Offline" badge appears in the top bar;
+  cloud-only services (Gemini AI, Google Drive/Docs, Import URL) are paused
+  with a clear notice and resume automatically once back online.
+
+------------------------------------------------------------------------------
+9. LOCALHOST SERVER SETUP & WEB APP (PWA) INSTALLATION
 ------------------------------------------------------------------------------
 To run LiViA privately on your local machine without using or exposing the public
 Google server URL (reducing cloud load and ensuring offline capability):
@@ -256,7 +310,7 @@ Google server URL (reducing cloud load and ensuring offline capability):
      3. LiViA is installed directly on your Android device home screen.
 
 ------------------------------------------------------------------------------
-9. PWA & GITHUB PAGES DEPLOYMENT
+10. PWA & GITHUB PAGES DEPLOYMENT
 ------------------------------------------------------------------------------
 LiViA is built exclusively as a Progressive Web App (PWA). This means:
 - No native executables: No need for .exe, .app, .dmg, or .apk files.
@@ -270,7 +324,7 @@ How to deploy on GitHub Pages:
 4. Deploy the 'dist' folder to your gh-pages branch or preferred static hosting.
 
 ------------------------------------------------------------------------------
-10. TROUBLESHOOTING (Android Updates)
+11. TROUBLESHOOTING (Android Updates)
 ------------------------------------------------------------------------------
 If you installed LiViA as an Android App (PWA) and aren't receiving the latest updates,
 Chrome's Service Worker might be locking the offline cache. To force a clean update:
@@ -285,7 +339,7 @@ Chrome's Service Worker might be locking the offline cache. To force a clean upd
 Only recommended if the App refuses to update.
 
 ------------------------------------------------------------------------------
-11. OVERVIEW & SUPPORTED OPERATING SYSTEMS
+12. OVERVIEW & SUPPORTED OPERATING SYSTEMS
 ------------------------------------------------------------------------------
 LiViA is a lightweight Vim-style text and code editor designed for maximum
 productivity and portability across all devices.
@@ -642,6 +696,7 @@ Opzioni Editor (:set):
 - :he color md       : Apri la guida alla formattazione colori
 - :he figure md      : Apri la guida a immagini e figure
 - :he table md       : Apri la guida alle tabelle GFM
+- :he posix / :he cli: Apri la guida Terminale (livia-open), File Manager & POSIX Bridge
 
 ------------------------------------------------------------------------------
 6. CONFIGURAZIONE PERSONALIZZATA (.lvarc)
@@ -674,8 +729,63 @@ Apertura e modifica file su Google Drive™:
 Fai clic con il tasto destro del mouse su qualsiasi file in Google Drive™ e seleziona "Apri con" -> "LiViA Editor".
 
 ------------------------------------------------------------------------------
+8. TERMINALE LINUX (livia-open), FILE MANAGER & POSIX BRIDGE LOCALE
 ------------------------------------------------------------------------------
-8. AVVIO SERVER LOCALHOST & INSTALLAZIONE WEB APP (PWA)
+Su sistemi Linux, LiViA si integra direttamente con il filesystem locale, il
+terminale e il tuo file manager senza finestre di dialogo del browser e anche
+in modalità completamente offline.
+
+A. POSIX Bridge Locale (livia-bridge.py):
+- Demone locale su loopback (http://127.0.0.1:41937) che permette a LiViA di
+  leggere e salvare file direttamente su disco dentro $HOME tramite :e, :r,
+  :tear e :w senza finestre di selezione del browser.
+- Configurazione rapida: clicca "POSIX / ID" nella barra in alto per copiare
+  il comando xterm di installazione oppure attivare l'auto-avvio systemd utente
+  (~/.local/bin/livia-bridge.py).
+- Gira al 100% in locale e funziona anche senza connessione Internet.
+
+B. Avvio File da Terminale (livia-open / scripts/livia-open.py):
+- Esecuzione diretta con Python 3 (nessuna dipendenza esterna richiesta):
+    python3 scripts/livia-open.py 'file da aprire.md'
+- Oppure installa il comando eseguibile in ~/.local/bin/livia-open dalla
+  finestra "POSIX / ID" per lanciarlo da qualsiasi cartella:
+    livia-open 'file da aprire.md'
+    livia-open ./appunti.txt ../relazione.tex
+- Funzionalità principali:
+  • Risolve automaticamente i percorsi relativi (., .., ~) in percorsi assoluti.
+  • Gestisce correttamente spazi, accenti e caratteri speciali (#, &, %, ?).
+  • Accetta più file sulla stessa riga di comando (apre una finestra LiViA
+    dedicata per ciascun file, senza mescolare o sovrascrivere sessioni).
+  • Avvia automaticamente ~/.local/bin/livia-bridge.py in background se fermo.
+  • Lancia il browser in modalità sganciata senza bloccare il terminale.
+- Variabili d'ambiente opzionali:
+  • LIVIA_ORIGIN       : Sovrascrive l'URL di LiViA (es. http://localhost:3000)
+  • LIVIA_BRIDGE_PORT  : Sovrascrive la porta del POSIX Bridge (default: 41937)
+  • LIVIA_BROWSER      : Forza un browser specifico (es. chromium, google-chrome)
+
+C. Integrazione File Manager (sezione [apri] e segnaposto {}):
+- Nei file manager che associano le estensioni a comandi shell usando {} come
+  segnaposto del file selezionato (es. sezione [apri]), inserisci:
+    md = livia-open {}
+    txt = livia-open {}
+    tex = livia-open {}
+    docx = livia-open {}
+- Le righe pronte da copiare per [apri] e il comando di installazione in una
+  riga sono sempre disponibili dentro la finestra "POSIX / ID" di LiViA.
+- È supportata anche l'apertura diretta tramite parametro URL (?file=/percorso)
+  con POSIX Bridge attivo, oppure tramite associazione PWA nativa del sistema
+  ("Apri con" -> LiViA).
+
+D. Modalità Offline (PWA):
+- Installata come PWA, LiViA funziona completamente offline (editing Vim,
+  anteprima Markdown/LaTeX, esportazione PDF/DOCX/MD, file locali e POSIX
+  Bridge).
+- Senza rete appare un discreto badge "Offline" nella barra in alto; le sole
+  funzioni cloud (Gemini AI, Google Drive/Docs, Import URL) vengono messe in
+  pausa con avviso chiaro e si riattivano automaticamente al ritorno online.
+
+------------------------------------------------------------------------------
+9. AVVIO SERVER LOCALHOST & INSTALLAZIONE WEB APP (PWA)
 ------------------------------------------------------------------------------
 Per eseguire LiViA privatamente sul tuo computer o rete locale senza utilizzare
 né divulgare l'URL pubblico di Google (azzerando il carico sui server cloud e
@@ -704,7 +814,7 @@ lavorando in completa privacy anche offline):
      3. LiViA verrà installata direttamente tra le app del tuo dispositivo Android.
 
 ------------------------------------------------------------------------------
-9. DEPLOYMENT PWA & GITHUB PAGES
+10. DEPLOYMENT PWA & GITHUB PAGES
 ------------------------------------------------------------------------------
 LiViA è sviluppata esclusivamente come Progressive Web App (PWA). Questo significa:
 - Nessun eseguibile nativo: Non sono necessari file .exe, .app, .dmg o .apk.
@@ -718,7 +828,7 @@ Come pubblicare su GitHub Pages:
 4. Pubblica il contenuto della cartella 'dist' sul tuo branch gh-pages o sull'hosting statico preferito.
 
 ------------------------------------------------------------------------------
-10. RISOLUZIONE PROBLEMI (Aggiornamenti Android)
+11. RISOLUZIONE PROBLEMI (Aggiornamenti Android)
 ------------------------------------------------------------------------------
 Se hai installato LiViA come App su Android (PWA) e non ricevi gli ultimi aggiornamenti,
 il Service Worker di Chrome potrebbe bloccarli nella cache offline. Per forzare un aggiornamento pulito:
@@ -733,7 +843,7 @@ il Service Worker di Chrome potrebbe bloccarli nella cache offline. Per forzare 
 È consigliato solo se l'App non si aggiorna in alcun modo.
 
 ------------------------------------------------------------------------------
-11. PRESENTAZIONE E SISTEMI OPERATIVI SUPPORTATI
+12. PRESENTAZIONE E SISTEMI OPERATIVI SUPPORTATI
 ------------------------------------------------------------------------------
 LiViA è un editor di testo e codice leggero in stile Vim, progettato per
 garantire la massima produttività e portabilità su qualsiasi dispositivo.

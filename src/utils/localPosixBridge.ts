@@ -725,20 +725,197 @@ if __name__ == "__main__":
 `;
 }
 
+function encodeUtf8Base64(text: string): string {
+  return typeof btoa === 'function'
+    ? btoa(unescape(encodeURIComponent(text)))
+    : Buffer.from(text, 'utf-8').toString('base64');
+}
+
+export function generateLiviaOpenPythonScript(params: {
+  port: number;
+  origin: string;
+}): string {
+  const { port, origin } = params;
+  const safeOrigin = (origin || '').replace(/\/+$/, '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
+  return `#!/usr/bin/env python3
+"""
+livia-open — Launcher Linux per aprire file dal file manager ([apri] {}) in una nuova finestra LiViA.
+- Codifica in sicurezza spazi, #, &, %, ? e caratteri speciali nell'URL (?file=...).
+- Verifica che livia-bridge.py sia in ascolto su 127.0.0.1:${port} (avviandolo in background se necessario).
+- Apre ogni file in una nuova finestra standalone LiViA senza sporcare il terminale.
+"""
+
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+
+BRIDGE_HOST = "127.0.0.1"
+BRIDGE_PORT = int(os.environ.get("LIVIA_BRIDGE_PORT", "${port}"))
+LIVIA_ORIGIN = os.environ.get("LIVIA_ORIGIN", "${safeOrigin}").rstrip("/")
+BRIDGE_SCRIPT = os.path.expanduser("~/.local/bin/livia-bridge.py")
+
+
+def is_bridge_listening() -> bool:
+    try:
+        with socket.create_connection((BRIDGE_HOST, BRIDGE_PORT), timeout=0.15):
+            return True
+    except OSError:
+        return False
+
+
+def ensure_bridge_running() -> None:
+    if is_bridge_listening():
+        return
+    if not os.path.isfile(BRIDGE_SCRIPT):
+        return
+    try:
+        subprocess.Popen(
+            [sys.executable, BRIDGE_SCRIPT],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        for _ in range(24):
+            time.sleep(0.05)
+            if is_bridge_listening():
+                break
+    except Exception:
+        pass
+
+
+def find_browser() -> str:
+    env_browser = os.environ.get("LIVIA_BROWSER", "").strip()
+    if env_browser:
+        resolved = shutil.which(env_browser) or env_browser
+        if os.path.exists(resolved):
+            return resolved
+    for candidate in (
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "brave-browser",
+        "microsoft-edge",
+    ):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    return ""
+
+
+def normalize_arg_path(raw: str) -> str:
+    cleaned = raw.strip()
+    if cleaned.startswith("file://"):
+        cleaned = urllib.parse.unquote(cleaned[7:])
+    return os.path.abspath(os.path.expanduser(cleaned))
+
+
+def launch_url(browser: str, url: str) -> None:
+    subprocess.Popen(
+        [browser, "--new-window", f"--app={url}"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def main() -> int:
+    browser = find_browser()
+    if not browser:
+        sys.stderr.write("livia-open: nessun browser Chromium/Chrome trovato (imposta LIVIA_BROWSER).\\n")
+        return 1
+
+    ensure_bridge_running()
+
+    args = [a for a in sys.argv[1:] if a.strip()]
+    if not args:
+        nonce = f"{int(time.time() * 1000)}-{os.getpid()}"
+        launch_url(browser, f"{LIVIA_ORIGIN}/?win={nonce}")
+        return 0
+
+    for idx, raw_arg in enumerate(args):
+        abs_path = normalize_arg_path(raw_arg)
+        encoded_path = urllib.parse.quote(abs_path, safe="/")
+        nonce = f"{int(time.time() * 1000)}-{os.getpid()}-{idx}"
+        url = f"{LIVIA_ORIGIN}/?file={encoded_path}&win={nonce}"
+        launch_url(browser, url)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+`;
+}
+
+export function generateLiviaOpenInstallCommand(params: {
+  port: number;
+  origin: string;
+}): string {
+  const openScript = generateLiviaOpenPythonScript(params);
+  const openB64 = encodeUtf8Base64(openScript);
+  return [
+    'mkdir -p ~/.local/bin',
+    `printf '%s' '${openB64}' | base64 -d > ~/.local/bin/livia-open`,
+    'chmod 700 ~/.local/bin/livia-open',
+    'echo "livia-open installato in ~/.local/bin/livia-open"',
+  ].join(' && ');
+}
+
+export function generateFileManagerApriRules(): string {
+  return [
+    '[apri]',
+    'md   = livia-open {}',
+    'txt  = livia-open {}',
+    'tex  = livia-open {}',
+    'docx = livia-open {}',
+    'py   = livia-open {}',
+    'html = livia-open {}',
+    'json = livia-open {}',
+  ].join('\n');
+}
+
+export function downloadLiviaOpenScript(params: {
+  port: number;
+  origin: string;
+}): void {
+  const script = generateLiviaOpenPythonScript(params);
+  const blob = new Blob([script], { type: 'text/x-python;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'livia-open';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function generateQuickStartCommand(params: {
   port: number;
   token: string;
   origin: string;
 }): string {
   const script = generateLocalBridgePythonScript(params);
-  const b64 = typeof btoa === 'function' ? btoa(unescape(encodeURIComponent(script))) : Buffer.from(script, 'utf-8').toString('base64');
+  const b64 = encodeUtf8Base64(script);
+  const openScript = generateLiviaOpenPythonScript({ port: params.port, origin: params.origin });
+  const openB64 = encodeUtf8Base64(openScript);
   return [
     'mkdir -p ~/.local/bin',
     `printf '%s' '${b64}' | base64 -d > ~/.local/bin/livia-bridge.py`,
     'chmod 700 ~/.local/bin/livia-bridge.py',
+    `printf '%s' '${openB64}' | base64 -d > ~/.local/bin/livia-open`,
+    'chmod 700 ~/.local/bin/livia-open',
     'pkill -f livia-bridge.py 2>/dev/null || true',
     'nohup python3 ~/.local/bin/livia-bridge.py >/tmp/livia-bridge.log 2>&1 &',
-    `sleep 0.4 && echo "LiViA Bridge avviato su 127.0.0.1:${params.port}"`,
+    `sleep 0.4 && echo "LiViA Bridge + livia-open pronti su 127.0.0.1:${params.port}"`,
   ].join(' && ');
 }
 
@@ -748,7 +925,9 @@ export function generateSystemdInstallCommand(params: {
   origin: string;
 }): string {
   const script = generateLocalBridgePythonScript(params);
-  const b64 = typeof btoa === 'function' ? btoa(unescape(encodeURIComponent(script))) : Buffer.from(script, 'utf-8').toString('base64');
+  const b64 = encodeUtf8Base64(script);
+  const openScript = generateLiviaOpenPythonScript({ port: params.port, origin: params.origin });
+  const openB64 = encodeUtf8Base64(openScript);
   const unit = [
     '[Unit]',
     'Description=LiViA Local POSIX Bridge',
@@ -762,11 +941,13 @@ export function generateSystemdInstallCommand(params: {
     '[Install]',
     'WantedBy=default.target',
   ].join('\n');
-  const unitB64 = typeof btoa === 'function' ? btoa(unescape(encodeURIComponent(unit))) : Buffer.from(unit, 'utf-8').toString('base64');
+  const unitB64 = encodeUtf8Base64(unit);
   return [
     'mkdir -p ~/.local/bin ~/.config/systemd/user',
     `printf '%s' '${b64}' | base64 -d > ~/.local/bin/livia-bridge.py`,
     'chmod 700 ~/.local/bin/livia-bridge.py',
+    `printf '%s' '${openB64}' | base64 -d > ~/.local/bin/livia-open`,
+    'chmod 700 ~/.local/bin/livia-open',
     `printf '%s' '${unitB64}' | base64 -d > ~/.config/systemd/user/livia-bridge.service`,
     'pkill -f livia-bridge.py 2>/dev/null || true',
     'systemctl --user daemon-reload && systemctl --user enable --now livia-bridge.service',

@@ -67,7 +67,10 @@ import {
   pingLocalBridge,
   generateQuickStartCommand,
   generateSystemdInstallCommand,
+  generateLiviaOpenInstallCommand,
+  generateFileManagerApriRules,
   downloadLocalBridgeScript,
+  downloadLiviaOpenScript,
   LocalBridgeConfig,
 } from '../utils/localPosixBridge';
 
@@ -117,7 +120,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
   const [bridgeConfig, setBridgeConfig] = useState<LocalBridgeConfig>(() => getLocalBridgeConfig());
   const [bridgeStatus, setBridgeStatus] = useState<'idle' | 'checking' | 'connected' | 'disconnected'>('idle');
   const [bridgeHomeDir, setBridgeHomeDir] = useState<string>('');
-  const [copiedBridgeCmd, setCopiedBridgeCmd] = useState<'quick' | 'systemd' | null>(null);
+  const [copiedBridgeCmd, setCopiedBridgeCmd] = useState<'quick' | 'systemd' | 'livia-open' | 'apri' | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const fallbackDirInputRef = useRef<HTMLInputElement>(null);
@@ -265,11 +268,15 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
     }
   };
 
-  const handleCopyBridgeCommand = async (kind: 'quick' | 'systemd') => {
+  const handleCopyBridgeCommand = async (kind: 'quick' | 'systemd' | 'livia-open' | 'apri') => {
     const cmd =
       kind === 'quick'
         ? generateQuickStartCommand({ port: bridgeConfig.port, token: bridgeConfig.token, origin: currentOrigin })
-        : generateSystemdInstallCommand({ port: bridgeConfig.port, token: bridgeConfig.token, origin: currentOrigin });
+        : kind === 'systemd'
+        ? generateSystemdInstallCommand({ port: bridgeConfig.port, token: bridgeConfig.token, origin: currentOrigin })
+        : kind === 'livia-open'
+        ? generateLiviaOpenInstallCommand({ port: bridgeConfig.port, origin: currentOrigin })
+        : generateFileManagerApriRules();
     try {
       await navigator.clipboard.writeText(cmd);
       setCopiedBridgeCmd(kind);
@@ -279,18 +286,26 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
         text:
           kind === 'quick'
             ? isIt
-              ? 'Comando copiato! Incollalo in xterm/terminale, premi Invio e poi clicca "Verifica & Connetti".'
-              : 'Command copied! Paste it into your terminal, press Enter, then click "Verify & Connect".'
+              ? 'Comando copiato! Incollalo in xterm/terminale per avviare il Bridge e installare livia-open, poi clicca "Verifica & Connetti".'
+              : 'Command copied! Paste it into your terminal to start the Bridge and install livia-open, then click "Verify & Connect".'
+            : kind === 'systemd'
+            ? isIt
+              ? 'Comando systemd copiato! Incollalo nel terminale per installare auto-avvio Bridge + livia-open, poi clicca "Verifica & Connetti".'
+              : 'systemd install command copied! Paste it into your terminal for Bridge auto-start + livia-open, then click "Verify & Connect".'
+            : kind === 'livia-open'
+            ? isIt
+              ? 'Comando installazione livia-open copiato! Incollalo nel terminale per installare ~/.local/bin/livia-open.'
+              : 'livia-open install command copied! Paste it into your terminal to install ~/.local/bin/livia-open.'
             : isIt
-            ? 'Comando systemd copiato! Incollalo in xterm/terminale per installare l\'avvio automatico al login, poi clicca "Verifica & Connetti".'
-            : 'systemd install command copied! Paste it into your terminal for auto-start on login, then click "Verify & Connect".',
+            ? 'Regole [apri] copiate! Incollale nel file di configurazione del tuo file manager ed esegui :apri.'
+            : '[apri] rules copied! Paste them into your file manager config and run :apri.',
       });
     } catch {
       setStatusMessage({
         type: 'error',
         text: isIt
-          ? 'Impossibile copiare automaticamente negli appunti. Usa "Scarica livia-bridge.py".'
-          : 'Could not copy to clipboard automatically. Use "Download livia-bridge.py".',
+          ? 'Impossibile copiare automaticamente negli appunti. Usa il pulsante di download.'
+          : 'Could not copy to clipboard automatically. Use the download button.',
       });
     }
   };
@@ -1079,6 +1094,78 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                 <KeyRound size={12} />
                 {isIt ? 'Rigenera token' : 'Regenerate token'}
               </button>
+            </div>
+
+            {/* File Manager Integration Sub-panel ([apri] {} + livia-open) */}
+            <div className="pt-3 border-t border-emerald-800/30 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                  <Terminal size={13} className="text-emerald-400" />
+                  {isIt
+                    ? 'Apertura da File Manager ([apri] · Nuova Finestra)'
+                    : 'File Manager Launch ([apri] · New Window)'}
+                </span>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-300">
+                  ~/.local/bin/livia-open {'{}'}
+                </span>
+              </div>
+
+              <p className="text-[11px] text-zinc-300 leading-relaxed">
+                {isIt
+                  ? 'Installa lo script livia-open (già incluso anche nei comandi Bridge sopra) e aggiungi le righe sotto in [apri]: premendo x su un file si apre subito una nuova finestra LiViA dedicata con salvataggio diretto (:w), gestendo spazi e caratteri speciali (#, &, %).'
+                  : 'Install the livia-open launcher (also bundled in the Bridge commands above) and add the lines below to [apri]: pressing x on any file opens a dedicated new LiViA window with direct disk saving (:w), safely handling spaces and special characters (#, &, %).'}
+              </p>
+
+              <pre className="p-2.5 rounded-lg bg-zinc-950/90 border border-zinc-800 text-[11px] font-mono text-emerald-200 overflow-x-auto leading-relaxed select-all">
+                {generateFileManagerApriRules()}
+              </pre>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopyBridgeCommand('livia-open')}
+                  className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-emerald-300 border border-emerald-500/40 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  id="copy-livia-open-install-btn"
+                >
+                  {copiedBridgeCmd === 'livia-open' ? <Check size={13} /> : <Terminal size={13} />}
+                  {copiedBridgeCmd === 'livia-open'
+                    ? isIt ? 'Copiato!' : 'Copied!'
+                    : isIt ? 'Copia installa livia-open' : 'Copy install livia-open'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleCopyBridgeCommand('apri')}
+                  className="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  id="copy-apri-rules-btn"
+                >
+                  {copiedBridgeCmd === 'apri' ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} className="text-emerald-400" />}
+                  {copiedBridgeCmd === 'apri'
+                    ? isIt ? 'Copiato!' : 'Copied!'
+                    : isIt ? 'Copia regole [apri]' : 'Copy [apri] rules'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadLiviaOpenScript({
+                      port: bridgeConfig.port,
+                      origin: currentOrigin,
+                    })
+                  }
+                  className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+                  id="download-livia-open-btn"
+                >
+                  <Download size={13} />
+                  livia-open
+                </button>
+              </div>
+
+              <p className="text-[10px] text-zinc-400 leading-relaxed">
+                {isIt
+                  ? 'Suggerimento: dopo aver salvato [apri] esegui :apri nel file manager. Se ~/.local/bin non è nel tuo PATH, usa il percorso completo (es. /home/tuoutente/.local/bin/livia-open {}).'
+                  : 'Tip: after saving [apri], run :apri in your file manager. If ~/.local/bin is not in your PATH, use the full path (e.g. /home/youruser/.local/bin/livia-open {}).'}
+              </p>
             </div>
           </div>
 

@@ -2992,7 +2992,15 @@ export async function writePosixFile(
       }
       await writable.close();
 
-      await registerBoundFileHandle(resolvedPosixPath, fileHandle, resolvedFilename);
+      if (resolvedPosixPath.startsWith('/') || resolvedPosixPath.startsWith('~')) {
+        await registerBoundFileHandle(resolvedPosixPath, fileHandle, resolvedFilename);
+      } else {
+        activeHandlesByFilename.set(resolvedFilename, {
+          handle: fileHandle,
+          posixPath: resolvedPosixPath,
+          relativePath: resolvedFilename,
+        });
+      }
 
       return {
         writtenToDisk: true,
@@ -3054,13 +3062,38 @@ export async function writePosixFile(
   };
 }
 
+export async function openLaunchedFileHandle(fileHandle: any): Promise<PosixResolvedFile> {
+  if (!fileHandle || typeof fileHandle.getFile !== 'function') {
+    throw new Error('Handle file non valido.');
+  }
+  const file: File = await fileHandle.getFile();
+  const { content, format } = await decodeFileObject(file);
+  const filename = file.name || fileHandle.name || 'untitled.txt';
+
+  activeHandlesByFilename.set(filename, {
+    handle: fileHandle,
+    posixPath: filename,
+    relativePath: filename,
+  });
+
+  return {
+    filename,
+    content,
+    format,
+    posixPath: filename,
+    relativePath: filename,
+    canWriteDisk: Boolean(fileHandle && typeof fileHandle.createWritable === 'function'),
+  };
+}
+
 export function getActivePosixInfoForFilename(filename: string): { posixPath: string; canWriteDisk: boolean } | null {
   const entry = activeHandlesByFilename.get(filename);
   if (!entry) return null;
+  const hasRealPosixPath = entry.posixPath.startsWith('/') || entry.posixPath.startsWith('~');
   return {
     posixPath: entry.posixPath,
     canWriteDisk:
-      isLocalBridgeEnabled() ||
+      (isLocalBridgeEnabled() && hasRealPosixPath) ||
       Boolean(entry.handle && typeof entry.handle.createWritable === 'function'),
   };
 }

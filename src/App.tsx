@@ -199,9 +199,11 @@ import {
   promptAndBindSinglePosixFile,
   classifyPosixTargetPath,
   setDetectedHomePrefix,
+  openLaunchedFileHandle,
+  detectFileFormatFromName,
   PosixResolvedFile,
 } from './utils/posixFileSystem';
-import { isLocalBridgeEnabled, pingLocalBridge } from './utils/localPosixBridge';
+import { isLocalBridgeEnabled, pingLocalBridge, saveLocalBridgeConfig } from './utils/localPosixBridge';
 import { MarkdownPreview } from './components/MarkdownPreview';
 import { TableOfContents } from './components/TableOfContents';
 
@@ -215,6 +217,44 @@ const isPosixPathLike = (raw: string): boolean => {
     c.startsWith('${HOME}') ||
     c.startsWith('file://')
   );
+};
+
+// Extract file path passed via URL query/hash (?file=, ?path=, ?open=, ?e= or #file=...)
+const extractLaunchFilePathFromUrl = (rawUrl: string): string | null => {
+  try {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+    const parsed = new URL(rawUrl, base);
+    let target =
+      parsed.searchParams.get('file') ||
+      parsed.searchParams.get('path') ||
+      parsed.searchParams.get('open') ||
+      parsed.searchParams.get('e');
+
+    if (!target && parsed.hash) {
+      const hashClean = parsed.hash.replace(/^#\/?/, '');
+      if (hashClean.includes('=')) {
+        const hashParams = new URLSearchParams(hashClean);
+        target =
+          hashParams.get('file') ||
+          hashParams.get('path') ||
+          hashParams.get('open') ||
+          hashParams.get('e');
+      }
+    }
+
+    if (!target || !target.trim()) return null;
+    let cleaned = target.trim();
+    if (cleaned.startsWith('file://')) {
+      try {
+        cleaned = decodeURIComponent(cleaned.replace(/^file:\/\//i, ''));
+      } catch {
+        cleaned = cleaned.replace(/^file:\/\//i, '');
+      }
+    }
+    return cleaned || null;
+  } catch {
+    return null;
+  }
 };
 
 export default function App() {
@@ -347,7 +387,15 @@ export default function App() {
       showToast(e.message || 'Errore AI', 'error');
     }
   };
+  const initialUrlLaunchPathRef = useRef<string | null>(
+    typeof window !== 'undefined' ? extractLaunchFilePathFromUrl(window.location.href) : null
+  );
+  const isInitialUrlLaunchPendingRef = useRef<boolean>(Boolean(initialUrlLaunchPathRef.current));
+
   const [content, setContent] = useState<string>(() => {
+    if (initialUrlLaunchPathRef.current) {
+      return '';
+    }
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('livia_editor_content');
       if (saved !== null) return saved;
@@ -362,6 +410,10 @@ export default function App() {
     return getTemplates(initialLang)['txt'].content;
   });
   const [filename, setFilename] = useState<string>(() => {
+    if (initialUrlLaunchPathRef.current) {
+      const base = initialUrlLaunchPathRef.current.split('/').filter(Boolean).pop();
+      if (base) return base;
+    }
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('livia_editor_filename');
       if (saved) return saved;
@@ -376,7 +428,7 @@ export default function App() {
     return getTemplates(initialLang)['txt'].name;
   });
   const [fileSessionId, setFileSessionId] = useState<number>(0);
-  const [format, setFormat] = useState<FileFormat>('txt');
+  const [format, setFormat] = useState<FileFormat>(() => detectFileFormatFromName(filename));
   const [theme, setTheme] = useState<'light' | 'dark' | 'system'>('dark');
   const [activeMode, setActiveMode] = useState<VimMode>('normal');
   const [lang, setLangState] = useState<'it' | 'en'>(() => {
@@ -476,7 +528,7 @@ export default function App() {
 
   // Debounced localStorage persistence (never blocks keystrokes on 66 KB+ documents)
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isInitialUrlLaunchPendingRef.current) return;
     const timer = setTimeout(() => {
       try {
         localStorage.setItem('livia_editor_content', content);
@@ -1647,6 +1699,10 @@ export default function App() {
       setActivePosixPath(resolved.posixPath);
       setActiveDriveFileId(null);
       setFileSessionId(prev => prev + 1);
+      try {
+        localStorage.setItem('livia_editor_content', resolved.content);
+        localStorage.setItem('livia_editor_filename', resolved.filename);
+      } catch {}
       showToast(
         resolved.isNewFile
           ? lang === 'it'
@@ -1734,6 +1790,212 @@ export default function App() {
     const resolved = await resolveAndReadPosixFile(posixPathOrDriveRef);
     await applyResolvedPosixFile(resolved, action);
   };
+
+  // Open file(s) delivered by OS / File Manager via PWA File Handling API (window.launchQueue)
+  const openLaunchedFileHandles = async (handles: ReadonlyArray<any>) => {
+    const fileHandles = handles.filter((h) => h && typeof h.getFile === 'function');
+    if (fileHandles.length === 0) return;
+
+    const resolvedList: PosixResolvedFile[] = [];
+    for (const handle of fileHandles) {
+      try {
+        const resolved = await openLaunchedFileHandle(handle);
+        resolvedList.push(resolved);
+      } catch (err: any) {
+        console.error('Error reading launched file handle:', err);
+        showToast(
+          lang === 'it'
+            ? `Impossibile aprire "${handle?.name || 'file'}": ${err?.message || 'accesso negato'}`
+            : `Cannot open "${handle?.name || 'file'}": ${err?.message || 'access denied'}`,
+          'error'
+        );
+      }
+    }
+
+    if (resolvedList.length === 0) return;
+    const primary = resolvedList[0];
+
+    setFileHistory((prev) => [...prev, filename]);
+    setVirtualFiles((prev) => {
+      let updated = prev.map((f) =>
+        f.name.toLowerCase() === filename.toLowerCase() ? { ...f, content } : f
+      );
+      for (const item of resolvedList) {
+        const exists = updated.some((f) => f.name.toLowerCase() === item.filename.toLowerCase());
+        if (exists) {
+          updated = updated.map((f) =>
+            f.name.toLowerCase() === item.filename.toLowerCase()
+              ? { ...f, content: item.content, format: item.format }
+              : f
+          );
+        } else {
+          updated = [...updated, { name: item.filename, format: item.format, content: item.content }];
+        }
+      }
+      return updated;
+    });
+
+    setContent(primary.content);
+    setFilename(primary.filename);
+    setFormat(primary.format);
+    setActivePosixPath(primary.posixPath);
+    setActiveDriveFileId(null);
+    setPendingPosixBar(null);
+    isInitialUrlLaunchPendingRef.current = false;
+    setFileSessionId((prev) => prev + 1);
+    try {
+      localStorage.setItem('livia_editor_content', primary.content);
+      localStorage.setItem('livia_editor_filename', primary.filename);
+    } catch {}
+
+    showToast(
+      resolvedList.length > 1
+        ? lang === 'it'
+          ? `Aperti ${resolvedList.length} file dal file manager (attivo: "${primary.filename}").`
+          : `Opened ${resolvedList.length} files from file manager (active: "${primary.filename}").`
+        : primary.canWriteDisk
+        ? lang === 'it'
+          ? `Aperto "${primary.filename}" dal file manager (:w salva direttamente su disco).`
+          : `Opened "${primary.filename}" from file manager (:w saves directly to disk).`
+        : lang === 'it'
+        ? `Aperto "${primary.filename}" dal file manager.`
+        : `Opened "${primary.filename}" from file manager.`,
+      'success'
+    );
+  };
+
+  // Open a POSIX file path passed via URL query/hash (?file=/path/to/doc.md)
+  const openExternalFilePath = async (rawPath: string) => {
+    try {
+      if (!isLocalBridgeEnabled()) {
+        const probe = await pingLocalBridge(500);
+        if (probe.ok) {
+          saveLocalBridgeConfig({ enabled: true });
+          if (probe.homeDir) setDetectedHomePrefix(probe.homeDir);
+        }
+      }
+      const resolved = await resolveAndReadPosixFile(rawPath);
+      isInitialUrlLaunchPendingRef.current = false;
+      await applyResolvedPosixFile(resolved, 'open');
+      setPendingPosixBar(null);
+    } catch (err: any) {
+      isInitialUrlLaunchPendingRef.current = false;
+      const code = err?.code;
+      const normPath = err?.posixPath || rawPath;
+      if (code === 'MOUNT_PERMISSION_NEEDED' && err?.mountId) {
+        setPendingPosixBar({
+          path: normPath,
+          action: 'open',
+          kind: 'reauth',
+          mountId: err.mountId,
+          mountName: err.mountName,
+        });
+      } else if (code === 'PATH_OUTSIDE_MOUNTS' || code === 'NO_ROOT_AUTHORIZED') {
+        const cls = classifyPosixTargetPath(normPath);
+        setPendingPosixBar({
+          path: normPath,
+          action: 'open',
+          kind: cls.isSystemBlockedDirectoryMount ? 'universal_mount' : 'mount',
+          mountName: cls.parentDirName,
+        });
+      }
+      showToast(
+        err?.message ||
+          (lang === 'it'
+            ? `Impossibile aprire "${normPath}". Attiva il POSIX Bridge o autorizza la cartella.`
+            : `Cannot open "${normPath}". Enable POSIX Bridge or authorize the folder.`),
+        'error'
+      );
+    }
+  };
+
+  // Always keep fresh callbacks for window.launchQueue
+  const launchHandlersRef = useRef({
+    openHandles: openLaunchedFileHandles,
+    openUrlPath: openExternalFilePath,
+  });
+  launchHandlersRef.current = {
+    openHandles: openLaunchedFileHandles,
+    openUrlPath: openExternalFilePath,
+  };
+  const lastHandledUrlLaunchRef = useRef<string | null>(null);
+
+  const cleanFileParamsFromAddressBar = () => {
+    try {
+      const url = new URL(window.location.href);
+      let changed = false;
+      for (const k of ['file', 'path', 'open', 'e', 'win']) {
+        if (url.searchParams.has(k)) {
+          url.searchParams.delete(k);
+          changed = true;
+        }
+      }
+      if (url.hash) {
+        const hashClean = url.hash.replace(/^#\/?/, '');
+        if (hashClean.includes('=')) {
+          const hp = new URLSearchParams(hashClean);
+          let hashChanged = false;
+          for (const k of ['file', 'path', 'open', 'e', 'win']) {
+            if (hp.has(k)) {
+              hp.delete(k);
+              hashChanged = true;
+            }
+          }
+          if (hashChanged) {
+            const rest = hp.toString();
+            url.hash = rest ? `#${rest}` : '';
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+        window.history.replaceState({}, document.title, nextUrl || '/');
+      }
+    } catch {}
+  };
+
+  // PWA File Handling API (launchQueue) + URL ?file=/path/to/file launch support
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const triggerUrlPath = (rawUrl: string) => {
+      const targetPath = extractLaunchFilePathFromUrl(rawUrl);
+      if (!targetPath) return false;
+      if (lastHandledUrlLaunchRef.current === targetPath) return true;
+      lastHandledUrlLaunchRef.current = targetPath;
+      cleanFileParamsFromAddressBar();
+      launchHandlersRef.current.openUrlPath(targetPath).finally(() => {
+        setTimeout(() => {
+          if (lastHandledUrlLaunchRef.current === targetPath) {
+            lastHandledUrlLaunchRef.current = null;
+          }
+        }, 1200);
+      });
+      return true;
+    };
+
+    if (window.launchQueue && typeof window.launchQueue.setConsumer === 'function') {
+      window.launchQueue.setConsumer(async (launchParams) => {
+        if (launchParams?.files && launchParams.files.length > 0) {
+          await launchHandlersRef.current.openHandles(launchParams.files);
+          return;
+        }
+        if (launchParams?.targetURL) {
+          triggerUrlPath(launchParams.targetURL);
+        }
+      });
+    }
+
+    // Also handle direct URL launches (?file=, ?path=, ?open=, ?e=) outside launchQueue
+    triggerUrlPath(window.location.href);
+
+    const onHashChange = () => {
+      triggerUrlPath(window.location.href);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   // Export to Microsoft Word (.docx) helper
   const handleExportDocx = async () => {
@@ -2751,12 +3013,34 @@ export default function App() {
                 scrollToSection('guide-lvarc-section');
                 showToast(lang === 'it' ? 'Aperta sezione "Configurazione .lvarc"!' : 'Opened ".lvarc Configuration" section!', 'info');
               }
-              // 9. Official Presentation / About
+              // 9. Terminal (livia-open), File Manager & POSIX Bridge
+              else if (
+                normTopic.includes('posix') ||
+                normTopic.includes('bridge') ||
+                normTopic.includes('livia-open') ||
+                normTopic.includes('cli') ||
+                normTopic.includes('terminale') ||
+                normTopic.includes('terminal') ||
+                normTopic.includes('apri') ||
+                normTopic.includes('offline')
+              ) {
+                setShowCheatsheet(true);
+                setSidebarTab('guide');
+                setOpenGuideSection('posix');
+                scrollToSection('guide-posix-section');
+                showToast(
+                  lang === 'it'
+                    ? 'Aperta guida "Terminale (livia-open), File Manager & POSIX Bridge"!'
+                    : 'Opened "Terminal (livia-open), File Manager & POSIX Bridge" guide!',
+                  'info'
+                );
+              }
+              // 10. Official Presentation / About
               else if (normTopic.includes('about') || normTopic.includes('livia') || normTopic.includes('intro')) {
                 scrollToSection('guide-about-section');
                 showToast(lang === 'it' ? 'Aperta "Presentazione Ufficiale LiViA"!' : 'Opened "Official LiViA Presentation"!', 'info');
               }
-              // 10. Default general help guide (:he or :help directly opens help.txt)
+              // 11. Default general help guide (:he or :help directly opens help.txt)
               else {
                 const helpFile = getHelpTemplate(lang);
                 setVirtualFiles(prev => [...prev.filter(f => f.name !== 'help.txt'), helpFile]);
@@ -3626,6 +3910,97 @@ export default function App() {
                         <li><code>:q</code> {lang === 'it' ? 'Chiudi file corrente' : 'Close current file'}</li>
                         <li><code>:he</code> {lang === 'it' ? 'Apri Manuale Completo' : 'Open Full Manual'}</li>
                       </ul>
+                    </div>
+                  )}
+                </div>
+
+                {/* 2b. Terminale (livia-open), File Manager & POSIX Bridge */}
+                <div
+                  id="guide-posix-section"
+                  className="group bg-white dark:bg-[#16181D] border border-teal-200 dark:border-[#2D2D2D] rounded-xl overflow-hidden shrink-0"
+                >
+                  <div
+                    onClick={() => setOpenGuideSection(openGuideSection === 'posix' ? '' : 'posix')}
+                    className="flex items-center justify-between p-3 font-bold text-xs text-teal-800 dark:text-teal-400 cursor-pointer select-none bg-teal-50/50 dark:bg-teal-900/10 hover:bg-teal-50 dark:hover:bg-teal-900/20 transition-colors"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Terminal size={14} className="text-teal-500" />
+                      <span>
+                        {lang === 'it'
+                          ? 'Terminale, File Manager & POSIX Bridge'
+                          : 'Terminal, File Manager & POSIX Bridge'}
+                      </span>
+                    </div>
+                    <ChevronUp size={14} className={`transform transition-transform ${openGuideSection === 'posix' ? '' : 'rotate-180'}`} />
+                  </div>
+                  {openGuideSection === 'posix' && (
+                    <div className="p-3 space-y-2.5 text-[10.5px] border-t border-teal-100 dark:border-[#2D2D2D] text-gray-700 dark:text-zinc-300">
+                      <div>
+                        <p className="font-bold text-gray-800 dark:text-zinc-200 mb-1">
+                          {lang === 'it' ? 'Avvio da Terminale Linux (livia-open):' : 'Launch from Linux Terminal (livia-open):'}
+                        </p>
+                        <pre className="p-2 rounded-lg bg-gray-900 text-emerald-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
+{lang === 'it'
+  ? `python3 scripts/livia-open.py 'file da aprire.md'\nlivia-open 'file da aprire.md'\nlivia-open ./appunti.txt ../relazione.tex`
+  : `python3 scripts/livia-open.py 'file to open.md'\nlivia-open 'file to open.md'\nlivia-open ./notes.txt ../report.tex`}
+                        </pre>
+                        <ul className="space-y-1 list-disc pl-4 mt-1.5 leading-snug">
+                          <li>
+                            {lang === 'it'
+                              ? 'Supporta percorsi relativi, spazi e caratteri speciali (#, &, %, ?).'
+                              : 'Supports relative paths, spaces, and special characters (#, &, %, ?).'}
+                          </li>
+                          <li>
+                            {lang === 'it'
+                              ? 'Più file insieme aprono ciascuno una nuova finestra LiViA dedicata.'
+                              : 'Multiple files open one dedicated LiViA window per file.'}
+                          </li>
+                          <li>
+                            {lang === 'it'
+                              ? 'Avvia da solo livia-bridge.py se fermo e libera subito il terminale.'
+                              : 'Auto-starts livia-bridge.py if stopped and detaches immediately.'}
+                          </li>
+                          <li>
+                            {lang === 'it'
+                              ? 'Variabili opzionali: LIVIA_ORIGIN, LIVIA_BRIDGE_PORT, LIVIA_BROWSER.'
+                              : 'Optional env vars: LIVIA_ORIGIN, LIVIA_BRIDGE_PORT, LIVIA_BROWSER.'}
+                          </li>
+                        </ul>
+                      </div>
+
+                      <div className="pt-2 border-t border-gray-100 dark:border-[#2D2D2D]">
+                        <p className="font-bold text-gray-800 dark:text-zinc-200 mb-1">
+                          {lang === 'it' ? 'File Manager (sezione [apri] con {}):' : 'File Manager ([apri] section with {}):'}
+                        </p>
+                        <pre className="p-2 rounded-lg bg-gray-900 text-teal-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
+{`md = livia-open {}\ntxt = livia-open {}\ntex = livia-open {}\ndocx = livia-open {}`}
+                        </pre>
+                        <p className="mt-1.5 leading-snug">
+                          {lang === 'it'
+                            ? 'Supporta anche apertura via URL (?file=/percorso/file) e associazione PWA nativa ("Apri con" -> LiViA).'
+                            : 'Also supports URL launch (?file=/path/to/file) and native PWA File Handling ("Open with" -> LiViA).'}
+                        </p>
+                      </div>
+
+                      <div className="pt-2 border-t border-gray-100 dark:border-[#2D2D2D]">
+                        <p className="font-bold text-gray-800 dark:text-zinc-200 mb-1">
+                          {lang === 'it' ? 'POSIX Bridge & Modalità Offline (PWA):' : 'POSIX Bridge & Offline Mode (PWA):'}
+                        </p>
+                        <p className="leading-snug">
+                          {lang === 'it'
+                            ? 'Con livia-bridge.py attivo su 127.0.0.1:41937, i comandi :e, :r, :tear e :w leggono e salvano direttamente su disco in $HOME senza finestre del browser e anche al 100% offline (solo AI/Drive si mettono in pausa senza rete).'
+                            : 'With livia-bridge.py running on 127.0.0.1:41937, :e, :r, :tear, and :w read and save directly on disk inside $HOME with zero browser dialogs and 100% offline (only AI/Drive pause without network).'}
+                        </p>
+                      </div>
+
+                      <button
+                        onClick={() => setIsPosixModalOpen(true)}
+                        className="w-full py-1.5 px-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-[10.5px] font-bold transition-colors cursor-pointer"
+                      >
+                        {lang === 'it'
+                          ? 'Apri configurazione POSIX / ID & livia-open'
+                          : 'Open POSIX / ID & livia-open Setup'}
+                      </button>
                     </div>
                   )}
                 </div>

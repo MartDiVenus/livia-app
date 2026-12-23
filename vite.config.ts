@@ -11,7 +11,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         injectRegister: false,
         includeAssets: [
           'apple-touch-icon.png',
@@ -30,6 +30,38 @@ export default defineConfig(() => {
           display: 'standalone',
           start_url: '/',
           scope: '/',
+          launch_handler: {
+            client_mode: ['navigate-new', 'auto'],
+          },
+          file_handlers: [
+            {
+              action: '/',
+              accept: {
+                'text/markdown': ['.md', '.markdown', '.mkd'],
+                'text/plain': ['.txt', '.text', '.log', '.cfg', '.conf', '.ini', '.env', '.lvarc', '.csv'],
+                'text/x-tex': ['.tex', '.latex'],
+                'text/html': ['.html', '.htm'],
+                'text/css': ['.css'],
+                'text/javascript': ['.js', '.mjs', '.cjs', '.jsx'],
+                'application/typescript': ['.ts', '.tsx'],
+                'application/json': ['.json'],
+                'application/xml': ['.xml'],
+                'image/svg+xml': ['.svg'],
+                'text/x-python': ['.py'],
+                'text/x-shellscript': ['.sh', '.bash', '.zsh'],
+                'text/x-csrc': ['.c', '.h'],
+                'text/x-c++src': ['.cpp', '.hpp', '.cc', '.cxx'],
+                'text/x-java': ['.java'],
+                'text/x-kotlin': ['.kt', '.kts'],
+                'text/x-rust': ['.rs'],
+                'text/x-go': ['.go'],
+                'application/sql': ['.sql'],
+                'text/x-lilypond': ['.ly'],
+                'text/yaml': ['.yml', '.yaml'],
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+              },
+            },
+          ],
           icons: [
             {
               src: '/logo-192x192.png',
@@ -54,7 +86,6 @@ export default defineConfig(() => {
         workbox: {
           cleanupOutdatedCaches: true,
           clientsClaim: true,
-          skipWaiting: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,txt}'],
           globIgnores: ['**/assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 10000000,
