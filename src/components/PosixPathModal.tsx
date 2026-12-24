@@ -23,6 +23,8 @@ import {
   Plug,
   Check,
   KeyRound,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import {
   getPosixRootConfig,
@@ -123,6 +125,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
   const [bridgeHomeDir, setBridgeHomeDir] = useState<string>('');
   const [bridgeLiveFullFs, setBridgeLiveFullFs] = useState<boolean | null>(null);
   const [copiedBridgeCmd, setCopiedBridgeCmd] = useState<'quick' | 'systemd' | 'livia-open' | 'apri' | 'sudo-link' | null>(null);
+  const [browserFallbackExpanded, setBrowserFallbackExpanded] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const fallbackDirInputRef = useRef<HTMLInputElement>(null);
@@ -149,6 +152,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
       setNeedsUniversalFolderUnlock(false);
       setReauthMount(null);
       setStaleFallbackMount(null);
+      setBrowserFallbackExpanded(false);
       setAction(initialAction);
 
       warmUpPosixHandlesCache().then(() => {
@@ -1289,31 +1293,56 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
             )}
           </div>
 
-          {/* Section 2B: Multi-Folder Virtual $HOME & Multi-File Binding */}
+          {/* Section 2B: Multi-Folder Virtual $HOME & Multi-File Binding (auto-collapsed when Local POSIX Bridge is connected) */}
+          {(() => {
+            const isBridgeConnected = bridgeConfig.enabled && bridgeStatus === 'connected';
+            const isSection2Expanded = !isBridgeConnected || browserFallbackExpanded;
+            return (
           <div className="p-4 rounded-xl bg-zinc-950/80 border border-zinc-800 space-y-3.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                if (isBridgeConnected) {
+                  setBrowserFallbackExpanded((prev) => !prev);
+                }
+              }}
+              className={`w-full flex items-center justify-between gap-2 flex-wrap text-left ${
+                isBridgeConnected ? 'cursor-pointer hover:opacity-90' : 'cursor-default'
+              }`}
+              aria-expanded={isSection2Expanded}
+            >
               <div className="flex items-center gap-2">
+                {isBridgeConnected && (
+                  isSection2Expanded
+                    ? <ChevronDown size={15} className="text-zinc-400 shrink-0" />
+                    : <ChevronRight size={15} className="text-zinc-400 shrink-0" />
+                )}
                 <HardDrive size={16} className={isRootReady ? 'text-emerald-400' : 'text-amber-400'} />
                 <span className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
                   {isIt
-                    ? '2. Cartelle Madri Montate & File in Radice $HOME'
+                    ? isBridgeConnected
+                      ? '2. Fallback Solo-Browser (Cartelle Montate & $HOME)'
+                      : '2. Cartelle Madri Montate & File in Radice $HOME'
+                    : isBridgeConnected
+                    ? '2. Browser-Only Fallback (Mounted Folders & $HOME)'
                     : '2. Mounted Parent Folders & $HOME Root Files'}
                 </span>
               </div>
 
-              {detectedHome && (
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
-                  <ShieldCheck size={13} />
-                  $HOME = {detectedHome} (~)
-                </span>
-              )}
-            </div>
-
-            <p className="text-xs text-zinc-400 leading-relaxed">
-              {isIt
-                ? 'Quando apri un file dentro una sottocartella (inclusa $HOME/Scaricati), LiViA monta la sua cartella madre sbloccando tutti gli altri file al suo interno. Per montare direttamente $HOME/Scaricati o cartelle di sistema senza limitazioni del browser, puoi anche cliccare su "Monta Cartella ($HOME/Scaricati & Universale)".'
-                : 'When you open a file inside a subfolder (including $HOME/Downloads), LiViA mounts its parent folder unlocking all other files inside it. To directly mount $HOME/Downloads or system folders without browser restrictions, you can also click "Mount Folder ($HOME/Downloads & Universal)".'}
-            </p>
+              <div className="flex items-center gap-2">
+                {isBridgeConnected && !isSection2Expanded && (
+                  <span className="text-[11px] text-zinc-400">
+                    {isIt ? 'Non necessario con POSIX Bridge · Clicca per aprire' : 'Not needed with POSIX Bridge · Click to expand'}
+                  </span>
+                )}
+                {detectedHome && isSection2Expanded && (
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-mono px-2.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+                    <ShieldCheck size={13} />
+                    $HOME = {detectedHome} (~)
+                  </span>
+                )}
+              </div>
+            </button>
 
             {/* Hidden fallback input for webkitdirectory */}
             <input
@@ -1324,6 +1353,14 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
               className="hidden"
               onChange={handleFallbackDirectorySelected}
             />
+
+            {isSection2Expanded && (
+            <>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              {isIt
+                ? 'Fallback senza demone Python (Windows/macOS/Android): quando apri un file dentro una sottocartella (inclusa $HOME/Scaricati), LiViA monta la sua cartella madre sbloccando tutti gli altri file al suo interno.'
+                : 'No-daemon browser fallback (Windows/macOS/Android): when you open a file inside a subfolder (including $HOME/Downloads), LiViA mounts its parent folder unlocking all other files inside it.'}
+            </p>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -1527,7 +1564,11 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                 />
               </div>
             </div>
+            </>
+            )}
           </div>
+            );
+          })()}
 
           {/* Section 3A: Recent Google Drive URLs / IDs */}
           {recentDriveRefs.length > 0 && (
