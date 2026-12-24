@@ -82,6 +82,7 @@ interface ToolbarProps {
   onOpenAiAssistant?: () => void;
   onOpenPosixModal?: () => void;
   activePosixPath?: string | null;
+  activeSudoTarget?: string | null;
   isOnline?: boolean;
 }
 
@@ -123,6 +124,7 @@ export function Toolbar({
   onOpenAiAssistant,
   onOpenPosixModal,
   activePosixPath,
+  activeSudoTarget,
   isOnline = true
 }: ToolbarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -243,6 +245,20 @@ export function Toolbar({
               {format}
             </span>
 
+            {activeSudoTarget && (
+              <span
+                id="header-sudo-badge"
+                className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/60 shrink-0"
+                title={
+                  lang === 'it'
+                    ? `SUDO live-sync attivo su: ${activeSudoTarget} (ogni :w aggiorna il file originale come root)`
+                    : `SUDO live-sync active on: ${activeSudoTarget} (every :w updates the original file as root)`
+                }
+              >
+                <span>SUDO</span>
+              </span>
+            )}
+
             {!isOnline && (
               <span
                 id="header-offline-badge"
@@ -324,6 +340,21 @@ export function Toolbar({
             >
               i
             </button>
+
+            {activeSudoTarget && (
+              <span
+                id="header-sudo-badge"
+                className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/60 shrink-0 max-w-[180px] truncate"
+                title={
+                  lang === 'it'
+                    ? `SUDO live-sync attivo su: ${activeSudoTarget} (ogni :w aggiorna il file originale come root)`
+                    : `SUDO live-sync active on: ${activeSudoTarget} (every :w updates the original file as root)`
+                }
+              >
+                <span>SUDO</span>
+                <span className="hidden sm:inline opacity-85 truncate">{activeSudoTarget}</span>
+              </span>
+            )}
 
             {!isOnline && (
               <span

@@ -239,7 +239,12 @@ Inside the standard user folder ~/.local/bin/ (already in Linux $PATH),
 LiViA installs TWO standalone Python 3 executable FILES:
   1) ~/.local/bin/livia-bridge.py
      -> Local loopback daemon (http://127.0.0.1:41937) enabling direct disk
-        read/write inside $HOME for :e, :r, :tear, and :w (100% offline).
+        read/write for :e, :r, :tear, and :w (100% offline).
+     -> By default (LIVIA_ALLOW_FULL_FS=1), it accesses the ENTIRE Linux
+        filesystem (including /mnt, /media, /opt) while strictly respecting
+        native Linux user permissions and ALWAYS blocking ~/.ssh, ~/.gnupg,
+        and ~/.config/livia-bridge. You can toggle back to $HOME-only in
+        "POSIX / ID" at any time.
   2) ~/.local/bin/livia-open
      -> Executable Python 3 launcher FILE (chmod 700, with #!/usr/bin/env python3,
         saved WITHOUT the .py extension so you can type 'livia-open file.txt').
@@ -276,10 +281,12 @@ B. How to Install (Choose ONE Method in "POSIX / ID" in the Top Bar):
         cp scripts/livia-open.py ~/.local/bin/livia-open
         chmod 700 ~/.local/bin/livia-open
 
-C. Launching Files from Terminal:
+C. Launching Files from Terminal & Directories Outside $HOME (/mnt, /media):
     livia-open 'file to open.md'
-    livia-open ./notes.txt ../report.tex
+    livia-open /mnt/disk/notes.txt ../report.tex
 - Capabilities:
+  • Opens files anywhere on the filesystem (e.g. /mnt, /media) as long as
+    your Linux user has permission to read/write them.
   • Resolves relative paths (., .., ~) to absolute paths automatically.
   • Safely encodes spaces and special characters (#, &, %, ?, accents).
   • Accepts multiple files at once (opens one dedicated LiViA window per file).
@@ -289,11 +296,34 @@ C. Launching Files from Terminal:
   • LIVIA_ORIGIN       : Override LiViA URL (e.g. http://localhost:3000)
   • LIVIA_BRIDGE_PORT  : Override POSIX Bridge port (default: 41937)
   • LIVIA_BROWSER      : Force browser binary (e.g. chromium, google-chrome)
+  • LIVIA_SUDO_TIMEOUT : Idle cleanup timeout for sudo live-sync (default 14400s)
 - If your shell prints "livia-open: command not found", add ~/.local/bin to
   your $PATH (export PATH="$HOME/.local/bin:$PATH" in ~/.bashrc or ~/.profile)
   or call ~/.local/bin/livia-open directly.
 
-D. File Manager Integration ([apri] & {} placeholder):
+D. Editing Privileged / Root Files (sudo livia-open & File Manager with sudo):
+- Step 1 (one-time on Debian/Ubuntu so sudo's secure_path finds livia-open):
+    sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
+  (Also available as a 1-click copy button in "POSIX / ID".)
+- Step 2 — Works seamlessly in BOTH ways:
+  1) From terminal:
+       sudo livia-open '/etc/fstab'
+       sudo livia-open '/mnt/protected/config.conf'
+       (or: livia-open --sudo '/etc/fstab')
+  2) From a file manager launched with sudo (e.g. 'sudo my-file-manager'):
+       Simply press 'x' on any root-owned file. livia-open automatically
+       inherits the file manager's sudo privileges!
+- How it stays safe (sudoedit live-sync model):
+  • Chrome/Chromium and livia-bridge.py NEVER run as root: they always run
+    under your normal desktop user with your normal LiViA PWA profile.
+  • LiViA displays an amber [SUDO] badge in the top bar showing the system
+    file path.
+  • Every :w in LiViA is live-synced immediately to the original root file,
+    preserving original owner, group, and permissions (even on /mnt drives).
+  • When you close the window or switch files, temporary staging files in
+    /tmp are automatically cleaned up.
+
+E. File Manager Integration ([apri] & {} placeholder):
 - In file managers that map extensions to shell commands using {} as the
   selected file placeholder (e.g. [apri] section), add:
     md   = livia-open {}
@@ -304,7 +334,7 @@ D. File Manager Integration ([apri] & {} placeholder):
 - Direct URL launch (?file=/abs/path) with POSIX Bridge active and native OS
   PWA File Handling ("Open with" -> LiViA) are also supported.
 
-E. Verification & Troubleshooting Commands (No sudo!):
+F. Verification & Troubleshooting Commands (No sudo!):
 - Check systemd user service status (ALWAYS with --user, NEVER with sudo):
     systemctl --user status livia-bridge
 - Restart the bridge service / read last 20 log lines:
@@ -316,7 +346,7 @@ E. Verification & Troubleshooting Commands (No sudo!):
     ls -lh ~/.local/bin/livia-*
     which livia-open
 
-F. Offline Mode (PWA):
+G. Offline Mode (PWA):
 - Once installed as a PWA, LiViA runs fully offline (Vim editing, Markdown/
   LaTeX preview, PDF/DOCX/MD export, local files, and Local POSIX Bridge).
 - When disconnected, a discrete "Offline" badge appears in the top bar;
@@ -792,8 +822,13 @@ Dentro la cartella standard utente ~/.local/bin/ (già presente nel $PATH di
 Linux), LiViA installa DUE file eseguibili Python 3 autonomi:
   1) ~/.local/bin/livia-bridge.py
      -> Demone locale su loopback (http://127.0.0.1:41937) che permette a
-        LiViA di leggere e salvare direttamente su disco dentro $HOME con
-        :e, :r, :tear e :w (funziona al 100% anche offline).
+        LiViA di leggere e salvare direttamente su disco con :e, :r, :tear
+        e :w (funziona al 100% anche offline).
+     -> Di default (LIVIA_ALLOW_FULL_FS=1) consente l'accesso all'INTERO
+        filesystem Linux (inclusi /mnt, /media, /opt) rispettando sempre i
+        permessi reali del kernel Linux per l'utente e bloccando SEMPRE
+        ~/.ssh, ~/.gnupg e ~/.config/livia-bridge. Puoi comunque limitarlo
+        a $HOME da "POSIX / ID" in qualsiasi momento.
   2) ~/.local/bin/livia-open
      -> FILE eseguibile Python 3 del launcher (chmod 700, con shebang
         #!/usr/bin/env python3, salvato SENZA estensione .py così puoi
@@ -832,10 +867,12 @@ B. Come Installare (Scegli UN solo metodo da "POSIX / ID" in alto):
         cp scripts/livia-open.py ~/.local/bin/livia-open
         chmod 700 ~/.local/bin/livia-open
 
-C. Avvio File da Terminale:
+C. Avvio File da Terminale & Cartelle Fuori da $HOME (/mnt, /media):
     livia-open 'file da aprire.md'
-    livia-open ./appunti.txt ../relazione.tex
+    livia-open /mnt/disco/appunti.txt ../relazione.tex
 - Funzionalità principali:
+  • Apre file ovunque nel filesystem (es. /mnt, /media) purché il tuo utente
+    Linux abbia i permessi di lettura/scrittura.
   • Risolve automaticamente percorsi relativi (., .., ~) in percorsi assoluti.
   • Gestisce correttamente spazi, accenti e caratteri speciali (#, &, %, ?).
   • Accetta più file sulla stessa riga (apre una finestra LiViA dedicata per
@@ -846,11 +883,35 @@ C. Avvio File da Terminale:
   • LIVIA_ORIGIN       : Sovrascrive l'URL di LiViA (es. http://localhost:3000)
   • LIVIA_BRIDGE_PORT  : Sovrascrive la porta del POSIX Bridge (default: 41937)
   • LIVIA_BROWSER      : Forza un browser specifico (es. chromium, google-chrome)
+  • LIVIA_SUDO_TIMEOUT : Timeout pulizia inattività sudo live-sync (default 14400s)
 - Se il terminale risponde "livia-open: command not found", verifica che
   ~/.local/bin sia nel $PATH (export PATH="$HOME/.local/bin:$PATH" in
   ~/.bashrc o ~/.profile) oppure usa il percorso ~/.local/bin/livia-open.
 
-D. Integrazione File Manager (sezione [apri] e segnaposto {}):
+D. Modifica File Privilegiati / Root (sudo livia-open & File Manager con sudo):
+- Passaggio 1 (una sola volta su Debian/Ubuntu perché secure_path di sudo
+  esclude ~/.local/bin):
+    sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
+  (Disponibile anche con 1 clic in "POSIX / ID" -> "Abilita sudo livia-open".)
+- Passaggio 2 — Funziona automaticamente in ENTRAMBI i modi:
+  1) Da terminale:
+       sudo livia-open '/etc/fstab'
+       sudo livia-open '/mnt/protetto/config.conf'
+       (oppure: livia-open --sudo '/etc/fstab')
+  2) Avviando il tuo file manager con sudo (es. 'sudo mio-file-manager'):
+       Premi normalmente 'x' sul file protetto: livia-open eredita
+       automaticamente i privilegi sudo del file manager!
+- Sicurezza & funzionamento (modello sudoedit con sincronizzazione live):
+  • Chrome/Chromium e livia-bridge.py NON girano MAI come root: restano
+    sempre sull'utente desktop normale col tuo profilo PWA di LiViA.
+  • Nella barra in alto di LiViA compare il badge ambra [SUDO] con il
+    percorso reale del file di sistema aperto.
+  • Ogni :w in LiViA viene sincronizzato subito sul file originale come root
+    preservando proprietario, gruppo e permessi originali (anche su /mnt).
+  • Chiudendo la finestra o cambiando file, la cartella temporanea in /tmp
+    viene rimossa automaticamente.
+
+E. Integrazione File Manager (sezione [apri] e segnaposto {}):
 - Nei file manager che associano le estensioni a comandi shell usando {} come
   segnaposto del file selezionato (es. sezione [apri]), inserisci:
     md   = livia-open {}
@@ -861,7 +922,7 @@ D. Integrazione File Manager (sezione [apri] e segnaposto {}):
 - Supporta anche apertura diretta via parametro URL (?file=/percorso) con
   POSIX Bridge attivo e associazione PWA nativa ("Apri con" -> LiViA).
 
-E. Comandi di Verifica e Diagnostica (SENZA sudo!):
+F. Comandi di Verifica e Diagnostica (SENZA sudo!):
 - Controlla lo stato del servizio utente systemd (SEMPRE --user, MAI sudo):
     systemctl --user status livia-bridge
 - Riavvia il servizio o leggi gli ultimi 20 log del bridge:
@@ -876,7 +937,7 @@ E. Comandi di Verifica e Diagnostica (SENZA sudo!):
   se inizia con "d" è una cartella creata per errore: rimuovila con
   "rmdir ~/.local/bin/livia-open" e riesegui il comando da POSIX / ID.)
 
-F. Modalità Offline (PWA):
+G. Modalità Offline (PWA):
 - Installata come PWA, LiViA funziona completamente offline (editing Vim,
   anteprima Markdown/LaTeX, esportazione PDF/DOCX/MD, file locali e POSIX
   Bridge).

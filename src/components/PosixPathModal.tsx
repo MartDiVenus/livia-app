@@ -68,6 +68,7 @@ import {
   generateQuickStartCommand,
   generateSystemdInstallCommand,
   generateLiviaOpenInstallCommand,
+  generateSudoSymlinkCommand,
   generateFileManagerApriRules,
   downloadLocalBridgeScript,
   downloadLiviaOpenScript,
@@ -120,7 +121,8 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
   const [bridgeConfig, setBridgeConfig] = useState<LocalBridgeConfig>(() => getLocalBridgeConfig());
   const [bridgeStatus, setBridgeStatus] = useState<'idle' | 'checking' | 'connected' | 'disconnected'>('idle');
   const [bridgeHomeDir, setBridgeHomeDir] = useState<string>('');
-  const [copiedBridgeCmd, setCopiedBridgeCmd] = useState<'quick' | 'systemd' | 'livia-open' | 'apri' | null>(null);
+  const [bridgeLiveFullFs, setBridgeLiveFullFs] = useState<boolean | null>(null);
+  const [copiedBridgeCmd, setCopiedBridgeCmd] = useState<'quick' | 'systemd' | 'livia-open' | 'apri' | 'sudo-link' | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const fallbackDirInputRef = useRef<HTMLInputElement>(null);
@@ -189,6 +191,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
         pingLocalBridge(800, currentBridge).then((res) => {
           if (res.ok) {
             setBridgeStatus('connected');
+            setBridgeLiveFullFs(typeof res.allowFullFilesystem === 'boolean' ? res.allowFullFilesystem : false);
             if (res.homeDir) {
               setBridgeHomeDir(res.homeDir);
               setDetectedHomePrefix(res.homeDir);
@@ -196,6 +199,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
             }
           } else {
             setBridgeStatus('disconnected');
+            setBridgeLiveFullFs(null);
           }
         });
       } else {
@@ -242,9 +246,15 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
     setStatusMessage(null);
     const res = await pingLocalBridge(1500, bridgeConfig);
     if (res.ok) {
-      const updated = saveLocalBridgeConfig({ enabled: true, port: bridgeConfig.port, token: bridgeConfig.token });
+      const updated = saveLocalBridgeConfig({
+        enabled: true,
+        port: bridgeConfig.port,
+        token: bridgeConfig.token,
+        allowFullFilesystem: bridgeConfig.allowFullFilesystem,
+      });
       setBridgeConfig(updated);
       setBridgeStatus('connected');
+      setBridgeLiveFullFs(typeof res.allowFullFilesystem === 'boolean' ? res.allowFullFilesystem : false);
       if (res.homeDir) {
         setBridgeHomeDir(res.homeDir);
         setDetectedHomePrefix(res.homeDir);
@@ -253,14 +263,15 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
       setStatusMessage({
         type: 'success',
         text: isIt
-          ? `Bridge Locale connesso su 127.0.0.1:${updated.port}${res.homeDir ? ` (HOME=${res.homeDir})` : ''}! Ora :e, :r, :tear e :w aprono e salvano direttamente senza finestre grafiche.`
-          : `Local Bridge connected on 127.0.0.1:${updated.port}${res.homeDir ? ` (HOME=${res.homeDir})` : ''}! :e, :r, :tear, and :w now open and save directly with zero dialogs.`,
+          ? `Bridge Locale connesso su 127.0.0.1:${updated.port}${res.allowFullFilesystem ? ' · Tutto il filesystem (permessi Linux)' : res.homeDir ? ` (HOME=${res.homeDir})` : ''}!`
+          : `Local Bridge connected on 127.0.0.1:${updated.port}${res.allowFullFilesystem ? ' · Full filesystem (Linux permissions)' : res.homeDir ? ` (HOME=${res.homeDir})` : ''}!`,
       });
       if (openInputIfReady && posixInput.trim() && !isDriveInput) {
         await executePath(posixInput.trim(), action);
       }
     } else {
       setBridgeStatus('disconnected');
+      setBridgeLiveFullFs(null);
       setStatusMessage({
         type: 'error',
         text:
@@ -272,14 +283,28 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
     }
   };
 
-  const handleCopyBridgeCommand = async (kind: 'quick' | 'systemd' | 'livia-open' | 'apri') => {
+  const handleCopyBridgeCommand = async (kind: 'quick' | 'systemd' | 'livia-open' | 'apri' | 'sudo-link') => {
     const cmd =
       kind === 'quick'
-        ? generateQuickStartCommand({ port: bridgeConfig.port, token: bridgeConfig.token, origin: currentOrigin, appUrl: currentAppUrl })
+        ? generateQuickStartCommand({
+            port: bridgeConfig.port,
+            token: bridgeConfig.token,
+            origin: currentOrigin,
+            appUrl: currentAppUrl,
+            allowFullFilesystem: bridgeConfig.allowFullFilesystem,
+          })
         : kind === 'systemd'
-        ? generateSystemdInstallCommand({ port: bridgeConfig.port, token: bridgeConfig.token, origin: currentOrigin, appUrl: currentAppUrl })
+        ? generateSystemdInstallCommand({
+            port: bridgeConfig.port,
+            token: bridgeConfig.token,
+            origin: currentOrigin,
+            appUrl: currentAppUrl,
+            allowFullFilesystem: bridgeConfig.allowFullFilesystem,
+          })
         : kind === 'livia-open'
         ? generateLiviaOpenInstallCommand({ port: bridgeConfig.port, origin: currentAppUrl })
+        : kind === 'sudo-link'
+        ? generateSudoSymlinkCommand()
         : generateFileManagerApriRules();
     try {
       await navigator.clipboard.writeText(cmd);
@@ -294,12 +319,16 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
               : 'Command copied! Paste it into your terminal to start the Bridge and install livia-open, then click "Verify & Connect".'
             : kind === 'systemd'
             ? isIt
-              ? 'Comando systemd copiato! Incollalo nel terminale per installare auto-avvio Bridge + livia-open, poi clicca "Verifica & Connetti".'
-              : 'systemd install command copied! Paste it into your terminal for Bridge auto-start + livia-open, then click "Verify & Connect".'
+              ? 'Comando systemd copiato! Incollalo nel terminale per aggiornare/installare Bridge + livia-open (con supporto Full-FS e sudo), poi clicca "Verifica & Connetti".'
+              : 'systemd install command copied! Paste it into your terminal to install/update Bridge + livia-open (with Full-FS & sudo support), then click "Verify & Connect".'
             : kind === 'livia-open'
             ? isIt
               ? 'Comando installazione livia-open copiato! Incollalo nel terminale per installare ~/.local/bin/livia-open.'
               : 'livia-open install command copied! Paste it into your terminal to install ~/.local/bin/livia-open.'
+            : kind === 'sudo-link'
+            ? isIt
+              ? 'Comando symlink copiato! Incollalo nel terminale: abilita "sudo livia-open" e il file manager lanciato con sudo su Debian/Ubuntu.'
+              : 'Symlink command copied! Paste it in terminal: enables "sudo livia-open" and sudo-launched file managers on Debian/Ubuntu.'
             : isIt
             ? 'Regole [apri] copiate! Incollale nel file di configurazione del tuo file manager ed esegui :apri.'
             : '[apri] rules copied! Paste them into your file manager config and run :apri.',
@@ -1005,13 +1034,18 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
 
             <p className="text-xs text-zinc-300 leading-relaxed">
               {isIt
-                ? 'Avvia una volta questo micro-servizio Python locale (solo 127.0.0.1, protetto da token 256-bit e origine esclusiva): :e, :r, :tear e :w apriranno e salveranno qualsiasi file in $HOME (inclusi ~/Scaricati e ~/Progetti/...) istantaneamente, senza finestre grafiche e senza autorizzazioni.'
-                : 'Run this tiny local Python service once (127.0.0.1 only, protected by a 256-bit token and strict origin check): :e, :r, :tear, and :w will open and save any file in $HOME (including ~/Downloads and ~/Projects/...) instantly with zero browser dialogs.'}
+                ? 'Avvia una volta questo micro-servizio Python locale (solo 127.0.0.1, protetto da token 256-bit e origine esclusiva): :e, :r, :tear e :w apriranno e salveranno file su tutto il filesystem (inclusi ~/Scaricati, /mnt, /media) rispettando i permessi Linux dell\'utente e bloccando ~/.ssh e ~/.gnupg.'
+                : 'Run this tiny local Python service once (127.0.0.1 only, protected by a 256-bit token and strict origin check): :e, :r, :tear, and :w open and save files across the filesystem (including ~/Downloads, /mnt, /media) respecting Linux user permissions while blocking ~/.ssh and ~/.gnupg.'}
             </p>
 
-            {bridgeHomeDir && bridgeStatus === 'connected' && (
-              <div className="text-[11px] font-mono text-emerald-300/90">
-                $HOME = {bridgeHomeDir}
+            {bridgeStatus === 'connected' && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-emerald-300/90">
+                {bridgeHomeDir && <span>$HOME = {bridgeHomeDir}</span>}
+                <span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-200">
+                  {bridgeLiveFullFs
+                    ? isIt ? 'Ambito attivo: Tutto il filesystem' : 'Active scope: Full filesystem'
+                    : isIt ? 'Ambito attivo: Solo $HOME (aggiorna Bridge per /mnt)' : 'Active scope: $HOME only (update Bridge for /mnt)'}
+                </span>
               </div>
             )}
 
@@ -1056,6 +1090,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                     port: bridgeConfig.port,
                     token: bridgeConfig.token,
                     origin: currentOrigin,
+                    allowFullFilesystem: bridgeConfig.allowFullFilesystem,
                   })
                 }
                 className="px-3 py-2 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-700 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -1080,6 +1115,35 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                   className="w-20 bg-zinc-950 border border-zinc-700 rounded px-2 py-0.5 font-mono text-zinc-200 text-[11px] outline-none"
                 />
               </label>
+
+              <label className="inline-flex items-center gap-1.5 text-zinc-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={bridgeConfig.allowFullFilesystem}
+                  onChange={(e) => {
+                    const nextVal = e.target.checked;
+                    const updated = saveLocalBridgeConfig({ allowFullFilesystem: nextVal });
+                    setBridgeConfig(updated);
+                    setStatusMessage({
+                      type: 'info',
+                      text: isIt
+                        ? nextVal
+                          ? 'Ambito impostato su Tutto il filesystem (/mnt, /media, ecc.): riesegui "Auto-avvio systemd" o "Copia comando xterm" per applicare al servizio.'
+                          : 'Ambito limitato a $HOME + /tmp:/mnt:/media: riesegui il comando in terminale per applicare al servizio.'
+                        : nextVal
+                        ? 'Scope set to Full filesystem (/mnt, /media, etc.): re-run "systemd auto-start" or "Copy terminal command" to apply.'
+                        : 'Scope restricted to $HOME + /tmp:/mnt:/media: re-run the terminal command to apply.',
+                    });
+                  }}
+                  className="rounded border-zinc-600 bg-zinc-950 text-emerald-500 focus:ring-emerald-500/40"
+                />
+                <span>
+                  {isIt
+                    ? 'Tutto il filesystem (rispettando permessi Linux, es. /mnt)'
+                    : 'Full filesystem (respecting Linux permissions, e.g. /mnt)'}
+                </span>
+              </label>
+
               <button
                 type="button"
                 onClick={() => {
@@ -1100,14 +1164,14 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
               </button>
             </div>
 
-            {/* File Manager Integration Sub-panel ([apri] {} + livia-open) */}
+            {/* File Manager Integration Sub-panel ([apri] {} + livia-open + sudo) */}
             <div className="pt-3 border-t border-emerald-800/30 space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
                   <Terminal size={13} className="text-emerald-400" />
                   {isIt
-                    ? 'Apertura da File Manager ([apri] · Nuova Finestra)'
-                    : 'File Manager Launch ([apri] · New Window)'}
+                    ? 'Apertura da File Manager ([apri]) & Modalità SUDO'
+                    : 'File Manager Launch ([apri]) & SUDO Mode'}
                 </span>
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 text-zinc-300">
                   ~/.local/bin/livia-open {'{}'}
@@ -1116,8 +1180,8 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
 
               <p className="text-[11px] text-zinc-300 leading-relaxed">
                 {isIt
-                  ? 'Se hai già usato "Auto-avvio systemd" o "Copia comando xterm" sopra, il file eseguibile ~/.local/bin/livia-open (è un file Python eseguibile, NON una cartella) è già stato installato automaticamente insieme a livia-bridge.py: ti basta copiare le righe [apri] qui sotto. Il pulsante "Copia installa livia-open" serve solo per installare o aggiornare livia-open da solo.'
-                  : 'If you already ran "systemd auto-start" or "Copy terminal command" above, the executable file ~/.local/bin/livia-open (an executable Python file, NOT a folder) was already installed automatically alongside livia-bridge.py: just copy the [apri] rules below. "Copy install livia-open" is only needed to install or update livia-open standalone.'}
+                  ? 'Se hai già usato "Auto-avvio systemd" o "Copia comando xterm" sopra, il file eseguibile ~/.local/bin/livia-open (è un file Python eseguibile, NON una cartella) è già stato installato automaticamente insieme a livia-bridge.py: ti basta copiare le righe [apri] qui sotto. Per file di root/sistema usa "sudo livia-open file" da terminale oppure avvia il file manager con sudo: livia-open eredita sudo automaticamente, tiene Chrome sull\'utente normale e sincronizza ogni :w in tempo reale.'
+                  : 'If you already ran "systemd auto-start" or "Copy terminal command" above, the executable file ~/.local/bin/livia-open (an executable Python file, NOT a folder) was already installed automatically alongside livia-bridge.py: just copy the [apri] rules below. For root/system files, run "sudo livia-open file" from terminal or launch your file manager with sudo: livia-open automatically inherits sudo, keeps Chrome unprivileged, and live-syncs every :w.'}
               </p>
 
               <pre className="p-2.5 rounded-lg bg-zinc-950/90 border border-zinc-800 text-[11px] font-mono text-emerald-200 overflow-x-auto leading-relaxed select-all">
@@ -1135,6 +1199,19 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                   {copiedBridgeCmd === 'livia-open'
                     ? isIt ? 'Copiato!' : 'Copied!'
                     : isIt ? 'Copia installa livia-open' : 'Copy install livia-open'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleCopyBridgeCommand('sudo-link')}
+                  className="px-3 py-1.5 bg-amber-950/50 hover:bg-amber-900/50 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  id="copy-sudo-symlink-btn"
+                  title={isIt ? 'Crea /usr/local/bin/livia-open così sudo trova livia-open anche con secure_path' : 'Creates /usr/local/bin/livia-open so sudo finds livia-open under secure_path'}
+                >
+                  {copiedBridgeCmd === 'sudo-link' ? <Check size={13} /> : <ShieldCheck size={13} />}
+                  {copiedBridgeCmd === 'sudo-link'
+                    ? isIt ? 'Copiato!' : 'Copied!'
+                    : isIt ? 'Abilita sudo livia-open (/usr/local/bin)' : 'Enable sudo livia-open (/usr/local/bin)'}
                 </button>
 
                 <button
@@ -1167,8 +1244,8 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
 
               <p className="text-[10px] text-zinc-400 leading-relaxed">
                 {isIt
-                  ? 'Suggerimento: dopo aver salvato [apri] esegui :apri nel file manager. Se ~/.local/bin non è nel tuo PATH, usa il percorso completo (es. /home/tuoutente/.local/bin/livia-open {}).'
-                  : 'Tip: after saving [apri], run :apri in your file manager. If ~/.local/bin is not in your PATH, use the full path (e.g. /home/youruser/.local/bin/livia-open {}).'}
+                  ? 'Suggerimento sudo (Debian/Ubuntu): clicca "Abilita sudo livia-open (/usr/local/bin)" una sola volta per creare il symlink nel secure_path di sudo; così funzionano subito sia "sudo livia-open /etc/fstab" sia il file manager avviato con sudo.'
+                  : 'sudo tip (Debian/Ubuntu): click "Enable sudo livia-open (/usr/local/bin)" once to symlink into sudo secure_path; both "sudo livia-open /etc/fstab" and sudo-launched file managers will work immediately.'}
               </p>
             </div>
           </div>

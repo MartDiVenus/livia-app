@@ -7,12 +7,14 @@ export interface LocalBridgeConfig {
   enabled: boolean;
   port: number;
   token: string;
+  allowFullFilesystem: boolean;
 }
 
 export interface LocalBridgePingResult {
   ok: boolean;
   homeDir?: string;
   version?: string;
+  allowFullFilesystem?: boolean;
   error?: string;
 }
 
@@ -60,12 +62,23 @@ export function getLocalBridgeConfig(): LocalBridgeConfig {
           ? parsed.token.trim()
           : generateRandomHexToken(32);
       const enabled = Boolean(parsed?.enabled);
-      if (token !== parsed?.token || validPort !== parsed?.port) {
-        const repaired: LocalBridgeConfig = { enabled, port: validPort, token };
+      const allowFullFilesystem =
+        typeof parsed?.allowFullFilesystem === 'boolean' ? parsed.allowFullFilesystem : true;
+      if (
+        token !== parsed?.token ||
+        validPort !== parsed?.port ||
+        typeof parsed?.allowFullFilesystem !== 'boolean'
+      ) {
+        const repaired: LocalBridgeConfig = {
+          enabled,
+          port: validPort,
+          token,
+          allowFullFilesystem,
+        };
         localStorage.setItem(BRIDGE_CONFIG_KEY, JSON.stringify(repaired));
         return repaired;
       }
-      return { enabled, port: validPort, token };
+      return { enabled, port: validPort, token, allowFullFilesystem };
     }
   } catch {
     // ignore storage errors
@@ -75,6 +88,7 @@ export function getLocalBridgeConfig(): LocalBridgeConfig {
     enabled: false,
     port: DEFAULT_BRIDGE_PORT,
     token: generateRandomHexToken(32),
+    allowFullFilesystem: true,
   };
   try {
     localStorage.setItem(BRIDGE_CONFIG_KEY, JSON.stringify(fresh));
@@ -94,6 +108,10 @@ export function saveLocalBridgeConfig(patch: Partial<LocalBridgeConfig>): LocalB
     enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled,
     port: nextPort,
     token: patch.token && patch.token.trim().length >= 16 ? patch.token.trim() : current.token,
+    allowFullFilesystem:
+      patch.allowFullFilesystem !== undefined
+        ? Boolean(patch.allowFullFilesystem)
+        : current.allowFullFilesystem,
   };
   try {
     localStorage.setItem(BRIDGE_CONFIG_KEY, JSON.stringify(next));
@@ -225,6 +243,8 @@ export async function pingLocalBridge(
       ok: Boolean(data?.ok),
       homeDir: typeof data?.homeDir === 'string' ? data.homeDir : undefined,
       version: typeof data?.version === 'string' ? data.version : undefined,
+      allowFullFilesystem:
+        typeof data?.allowFullFilesystem === 'boolean' ? data.allowFullFilesystem : undefined,
     };
   } catch (err: any) {
     return {
@@ -426,25 +446,49 @@ export async function writeFileViaLocalBridge(
   }
 }
 
+export function notifySudoSessionClose(stagingPath: string): void {
+  if (!stagingPath || !stagingPath.includes('/livia-sudo-')) return;
+  const cfg = getLocalBridgeConfig();
+  if (!cfg.enabled) return;
+  try {
+    fetch(`${getBridgeBaseUrl(cfg.port)}/sudo-close`, {
+      method: 'POST',
+      mode: 'cors',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Livia-Token': cfg.token,
+      },
+      body: JSON.stringify({ path: stagingPath }),
+    }).catch(() => {});
+  } catch {
+    // ignore unload errors
+  }
+}
+
 export function generateLocalBridgePythonScript(params: {
   port: number;
   token: string;
   origin: string;
+  allowFullFilesystem?: boolean;
 }): string {
-  const { port, token, origin } = params;
+  const { port, token, origin, allowFullFilesystem = true } = params;
   const safeOrigin = (origin || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   const safeToken = token.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const fullFsDefault = allowFullFilesystem ? '1' : '0';
 
   return `#!/usr/bin/env python3
 """
-LiViA Local POSIX Bridge (v1.0)
+LiViA Local POSIX Bridge (v1.1)
 Permette a LiViA (:e, :r, :tear, :w) di leggere e scrivere file locali direttamente
-da disco (es. ~/Scaricati, ~/Progetti/...) senza finestre grafiche del browser.
+da disco (es. ~/Scaricati, /mnt/..., /media/...) senza finestre grafiche del browser.
 
 Sicurezza:
 - Ascolta SOLO su 127.0.0.1 (localhost), mai esposto in rete.
 - Verifica stretta dell'intestazione Origin + token segreto X-Livia-Token (256-bit).
-- Confinato dentro $HOME (con protezione contro accesso a ~/.ssh, ~/.gnupg e config bridge).
+- Rispetta sempre i permessi nativi del kernel Linux dell'utente corrente.
+- Blocca sempre l'accesso alle cartelle sensibili ~/.ssh, ~/.gnupg e ~/.config/livia-bridge.
+- Supporta LIVIA_ALLOW_FULL_FS=1 (intero filesystem con permessi utente) oppure =0 (solo $HOME + LIVIA_EXTRA_DIRS).
 """
 
 import base64
@@ -462,6 +506,12 @@ ALLOWED_ORIGINS = set(
     for o in os.environ.get("LIVIA_ALLOWED_ORIGINS", "${safeOrigin}").split(",")
     if o.strip()
 )
+ALLOW_FULL_FS = os.environ.get("LIVIA_ALLOW_FULL_FS", "${fullFsDefault}").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
 MAX_BODY_BYTES = 50 * 1024 * 1024  # 50 MB
 HOME_REAL = os.path.realpath(os.path.expanduser("~"))
 BLOCKED_SUBDIRS = (
@@ -471,7 +521,7 @@ BLOCKED_SUBDIRS = (
 )
 EXTRA_ALLOWED_ROOTS = [
     os.path.realpath(os.path.expanduser(p.strip()))
-    for p in os.environ.get("LIVIA_EXTRA_DIRS", "/tmp").split(":")
+    for p in os.environ.get("LIVIA_EXTRA_DIRS", "/tmp:/mnt:/media:/run/media").split(":")
     if p.strip()
 ]
 
@@ -502,17 +552,21 @@ def resolve_safe_path(raw_path: str):
         if is_path_within(real_target, blocked):
             return None, "Accesso bloccato a cartella sensibile."
 
-    allowed = is_path_within(real_target, HOME_REAL) or any(
-        is_path_within(real_target, root) for root in EXTRA_ALLOWED_ROOTS
-    )
-    if not allowed:
-        return None, f"Percorso fuori da $HOME ({HOME_REAL}). Imposta LIVIA_EXTRA_DIRS se necessario."
+    if not ALLOW_FULL_FS:
+        allowed = is_path_within(real_target, HOME_REAL) or any(
+            is_path_within(real_target, root) for root in EXTRA_ALLOWED_ROOTS
+        )
+        if not allowed:
+            return (
+                None,
+                f"Percorso fuori da $HOME ({HOME_REAL}). Abilita 'Tutto il filesystem' in POSIX / ID o imposta LIVIA_ALLOW_FULL_FS=1.",
+            )
 
     return real_target, None
 
 
 class LiviaBridgeHandler(BaseHTTPRequestHandler):
-    server_version = "LiviaPosixBridge/1.0"
+    server_version = "LiviaPosixBridge/1.1"
 
     def log_message(self, fmt, *args):
         # Quiet logging; print only if LIVIA_BRIDGE_DEBUG=1
@@ -589,7 +643,12 @@ class LiviaBridgeHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(
                 200,
-                {"ok": True, "version": "1.0", "homeDir": HOME_REAL},
+                {
+                    "ok": True,
+                    "version": "1.1",
+                    "homeDir": HOME_REAL,
+                    "allowFullFilesystem": ALLOW_FULL_FS,
+                },
                 allowed_origin,
             )
             return
@@ -605,6 +664,22 @@ class LiviaBridgeHandler(BaseHTTPRequestHandler):
         if body is None:
             return
 
+        if route == "/sudo-close":
+            raw_staging = (body.get("path") or "").strip()
+            if raw_staging:
+                real_staging = os.path.realpath(raw_staging)
+                staging_dir = os.path.dirname(real_staging)
+                tmp_root = os.path.realpath("/tmp")
+                expected_prefix = os.path.join(tmp_root, f"livia-sudo-{os.getuid()}-")
+                if staging_dir.startswith(expected_prefix) and os.path.isdir(staging_dir):
+                    try:
+                        with open(os.path.join(staging_dir, ".closed"), "w", encoding="utf-8") as fh:
+                            fh.write("1")
+                    except Exception:
+                        pass
+            self._send_json(200, {"ok": True}, allowed_origin)
+            return
+
         raw_path = body.get("path", "")
         resolved, err = resolve_safe_path(raw_path)
         if err or not resolved:
@@ -615,6 +690,16 @@ class LiviaBridgeHandler(BaseHTTPRequestHandler):
             if os.path.isdir(resolved):
                 try:
                     entries = sorted(os.listdir(resolved))[:200]
+                except PermissionError:
+                    self._send_json(
+                        403,
+                        {
+                            "ok": False,
+                            "error": f"Permessi Linux insufficienti sulla cartella '{resolved}'. Avvia il file manager con sudo o usa sudo livia-open.",
+                        },
+                        allowed_origin,
+                    )
+                    return
                 except Exception as e:
                     self._send_json(500, {"ok": False, "error": str(e)}, allowed_origin)
                     return
@@ -678,6 +763,15 @@ class LiviaBridgeHandler(BaseHTTPRequestHandler):
                         },
                         allowed_origin,
                     )
+            except PermissionError:
+                self._send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": f"Permessi Linux insufficienti per leggere '{resolved}'. Apri il file con: sudo livia-open '{resolved}' (o dal file manager avviato con sudo).",
+                    },
+                    allowed_origin,
+                )
             except Exception as e:
                 self._send_json(500, {"ok": False, "error": f"Errore lettura: {e}"}, allowed_origin)
             return
@@ -701,6 +795,15 @@ class LiviaBridgeHandler(BaseHTTPRequestHandler):
                     {"ok": True, "resolvedPath": resolved, "filename": os.path.basename(resolved)},
                     allowed_origin,
                 )
+            except PermissionError:
+                self._send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": f"Permessi Linux insufficienti per salvare '{resolved}'. Apri il file con: sudo livia-open '{resolved}' (o dal file manager avviato con sudo).",
+                    },
+                    allowed_origin,
+                )
             except Exception as e:
                 self._send_json(500, {"ok": False, "error": f"Errore scrittura: {e}"}, allowed_origin)
             return
@@ -711,7 +814,8 @@ class LiviaBridgeHandler(BaseHTTPRequestHandler):
 def main():
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer((HOST, PORT), LiviaBridgeHandler)
-    print(f"LiViA Local POSIX Bridge attivo su http://{HOST}:{PORT} (HOME={HOME_REAL})", flush=True)
+    scope_desc = "FULL-FS (Linux permissions)" if ALLOW_FULL_FS else f"HOME={HOME_REAL}"
+    print(f"LiViA Local POSIX Bridge v1.1 attivo su http://{HOST}:{PORT} ({scope_desc})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -740,15 +844,26 @@ export function generateLiviaOpenPythonScript(params: {
 
   return `#!/usr/bin/env python3
 """
-livia-open — Launcher Linux per aprire file dal file manager ([apri] {}) in una nuova finestra LiViA.
+livia-open (v1.1) — Launcher Linux per aprire file da terminale o file manager ([apri] {}) in una nuova finestra LiViA.
 - Codifica in sicurezza spazi, #, &, %, ? e caratteri speciali nell'URL (?file=...).
-- Verifica che livia-bridge.py sia in ascolto su 127.0.0.1:${port} (avviandolo in background se necessario).
-- Apre ogni file in una nuova finestra standalone LiViA senza sporcare il terminale.
+- Verifica che livia-bridge.py sia in ascolto su 127.0.0.1:${port} (avviandolo come utente normale se necessario).
+- Modalità SUDO automatica in stile sudoedit (live-sync ad ogni :w):
+  • Da terminale: 'sudo livia-open /etc/fstab' oppure 'livia-open --sudo /etc/fstab'
+  • Da file manager avviato con sudo: eredita automaticamente i privilegi root (euid=0 + SUDO_USER)
+  • Chrome/Chromium e livia-bridge.py girano SEMPRE come utente desktop normale (mai come root!).
+  • Ogni :w in LiViA viene sincronizzato in tempo reale sul file originale preservando proprietario e permessi.
 """
 
+import glob
+import hashlib
+import json
 import os
+import pwd
+import secrets
 import shutil
+import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -757,7 +872,7 @@ import urllib.parse
 BRIDGE_HOST = "127.0.0.1"
 BRIDGE_PORT = int(os.environ.get("LIVIA_BRIDGE_PORT", "${port}"))
 LIVIA_ORIGIN = os.environ.get("LIVIA_ORIGIN", "${safeOrigin}").rstrip("/")
-BRIDGE_SCRIPT = os.path.expanduser("~/.local/bin/livia-bridge.py")
+SUDO_IDLE_TIMEOUT = int(os.environ.get("LIVIA_SUDO_TIMEOUT", "14400"))  # 4 ore di inattività
 
 
 def is_bridge_listening() -> bool:
@@ -768,20 +883,112 @@ def is_bridge_listening() -> bool:
         return False
 
 
-def ensure_bridge_running() -> None:
+def resolve_desktop_user():
+    """Individua l'utente desktop reale quando livia-open gira con privilegi root (sudo / pkexec / file manager con sudo)."""
+    sudo_user = os.environ.get("SUDO_USER", "").strip()
+    if sudo_user and sudo_user != "root":
+        try:
+            return pwd.getpwnam(sudo_user)
+        except KeyError:
+            pass
+
+    for env_uid in ("SUDO_UID", "PKEXEC_UID"):
+        val = os.environ.get(env_uid, "").strip()
+        if val.isdigit() and int(val) > 0:
+            try:
+                return pwd.getpwuid(int(val))
+            except KeyError:
+                pass
+
+    xauth = os.environ.get("XAUTHORITY", "").strip()
+    if xauth and os.path.exists(xauth):
+        try:
+            st = os.stat(xauth)
+            if st.st_uid > 0:
+                return pwd.getpwuid(st.st_uid)
+        except Exception:
+            pass
+
+    # Fallback: proprietario di /run/user/<uid> o /tmp/.X11-unix/X*
+    for pattern in ("/tmp/.X11-unix/X*", "/run/user/*"):
+        for entry in sorted(glob.glob(pattern)):
+            try:
+                st = os.stat(entry)
+                if st.st_uid >= 1000:
+                    return pwd.getpwuid(st.st_uid)
+            except Exception:
+                continue
+
+    return None
+
+
+def build_user_env(pw) -> dict:
+    """Costruisce un ambiente pulito per eseguire Bridge e Chrome come utente desktop reale."""
+    env = dict(os.environ)
+    for k in ("SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_COMMAND", "PKEXEC_UID"):
+        env.pop(k, None)
+
+    env["HOME"] = pw.pw_dir
+    env["USER"] = pw.pw_name
+    env["LOGNAME"] = pw.pw_name
+
+    runtime_dir = f"/run/user/{pw.pw_uid}"
+    if os.path.isdir(runtime_dir):
+        env.setdefault("XDG_RUNTIME_DIR", runtime_dir)
+        dbus_sock = os.path.join(runtime_dir, "bus")
+        if os.path.exists(dbus_sock):
+            env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={dbus_sock}")
+
+    if not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
+        x_socks = sorted(glob.glob("/tmp/.X11-unix/X*"))
+        if x_socks:
+            disp_num = os.path.basename(x_socks[0])[1:]
+            if disp_num.isdigit():
+                env["DISPLAY"] = f":{disp_num}"
+        if os.path.isdir(runtime_dir):
+            w_socks = sorted(glob.glob(os.path.join(runtime_dir, "wayland-*")))
+            w_socks = [w for w in w_socks if not w.endswith(".lock")]
+            if w_socks:
+                env.setdefault("WAYLAND_DISPLAY", os.path.basename(w_socks[0]))
+
+    if not env.get("XAUTHORITY"):
+        cand = os.path.join(pw.pw_dir, ".Xauthority")
+        if os.path.exists(cand):
+            env["XAUTHORITY"] = cand
+
+    return env
+
+
+def make_drop_privs_fn(pw):
+    def _drop():
+        try:
+            os.initgroups(pw.pw_name, pw.pw_gid)
+        except Exception:
+            pass
+        os.setgid(pw.pw_gid)
+        os.setuid(pw.pw_uid)
+    return _drop
+
+
+def ensure_bridge_running(user_pw=None) -> None:
     if is_bridge_listening():
         return
-    if not os.path.isfile(BRIDGE_SCRIPT):
+    home_dir = user_pw.pw_dir if user_pw else os.path.expanduser("~")
+    bridge_script = os.path.join(home_dir, ".local", "bin", "livia-bridge.py")
+    if not os.path.isfile(bridge_script):
         return
     try:
-        subprocess.Popen(
-            [sys.executable, BRIDGE_SCRIPT],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        for _ in range(24):
+        kwargs = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "start_new_session": True,
+        }
+        if user_pw and os.geteuid() == 0:
+            kwargs["env"] = build_user_env(user_pw)
+            kwargs["preexec_fn"] = make_drop_privs_fn(user_pw)
+        subprocess.Popen([sys.executable, bridge_script], **kwargs)
+        for _ in range(28):
             time.sleep(0.05)
             if is_bridge_listening():
                 break
@@ -789,10 +996,11 @@ def ensure_bridge_running() -> None:
         pass
 
 
-def find_browser() -> str:
-    env_browser = os.environ.get("LIVIA_BROWSER", "").strip()
+def find_browser(user_env=None) -> str:
+    env_browser = (user_env or os.environ).get("LIVIA_BROWSER", "").strip()
+    search_path = (user_env or os.environ).get("PATH", "") + ":/usr/local/bin:/usr/bin:/bin:/snap/bin"
     if env_browser:
-        resolved = shutil.which(env_browser) or env_browser
+        resolved = shutil.which(env_browser, path=search_path) or env_browser
         if os.path.exists(resolved):
             return resolved
     for candidate in (
@@ -803,49 +1011,307 @@ def find_browser() -> str:
         "brave-browser",
         "microsoft-edge",
     ):
-        found = shutil.which(candidate)
+        found = shutil.which(candidate, path=search_path)
         if found:
             return found
     return ""
 
 
-def normalize_arg_path(raw: str) -> str:
+def normalize_arg_path(raw: str, user_home: str = "") -> str:
     cleaned = raw.strip()
     if cleaned.startswith("file://"):
         cleaned = urllib.parse.unquote(cleaned[7:])
-    return os.path.abspath(os.path.expanduser(cleaned))
+    if user_home and (cleaned == "~" or cleaned.startswith("~/")):
+        cleaned = os.path.join(user_home, cleaned[2:])
+    else:
+        cleaned = os.path.expanduser(cleaned)
+    return os.path.abspath(cleaned)
 
 
-def launch_url(browser: str, url: str) -> None:
+def launch_url(browser: str, url: str, user_pw=None) -> None:
+    kwargs = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "start_new_session": True,
+    }
+    if user_pw and os.geteuid() == 0:
+        kwargs["env"] = build_user_env(user_pw)
+        kwargs["preexec_fn"] = make_drop_privs_fn(user_pw)
+    subprocess.Popen([browser, "--new-window", f"--app={url}"], **kwargs)
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_regular_file_nofollow(path: str) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError("Staging non è un file regolare.")
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def sync_bytes_to_target(target_path: str, data: bytes, orig_uid: int, orig_gid: int, orig_mode: int) -> None:
+    parent = os.path.dirname(target_path)
+    if parent and not os.path.exists(parent):
+        os.makedirs(parent, exist_ok=True)
+    fd = os.open(target_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, orig_mode)
+    try:
+        view = memoryview(data)
+        total = 0
+        while total < len(view):
+            written = os.write(fd, view[total:])
+            if written <= 0:
+                break
+            total += written
+        os.fsync(fd)
+        # Su filesystem non-POSIX montati in /mnt (es. FAT32/exFAT/NTFS) fchown/fchmod può non essere supportato
+        try:
+            os.fchown(fd, orig_uid, orig_gid)
+        except OSError:
+            pass
+        try:
+            os.fchmod(fd, orig_mode)
+        except OSError:
+            pass
+    finally:
+        os.close(fd)
+
+
+def stop_previous_watcher_for_target(target_real: str, uid: int) -> None:
+    for meta_path in glob.glob(f"/tmp/livia-sudo-{uid}-*/.meta.json"):
+        try:
+            with open(meta_path, "r", encoding="utf-8") as fh:
+                meta = json.load(fh)
+            if meta.get("target_real") == target_real:
+                old_pid = int(meta.get("watcher_pid") or 0)
+                if old_pid > 1 and old_pid != os.getpid():
+                    try:
+                        os.kill(old_pid, signal.SIGTERM)
+                    except OSError:
+                        pass
+                staging_dir = os.path.dirname(meta_path)
+                shutil.rmtree(staging_dir, ignore_errors=True)
+        except Exception:
+            continue
+
+
+def run_sudo_watcher(meta_path: str) -> int:
+    try:
+        with open(meta_path, "r", encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except Exception:
+        return 1
+
+    target_path = meta["target_path"]
+    staging_path = meta["staging_path"]
+    staging_dir = meta["staging_dir"]
+    closed_marker = os.path.join(staging_dir, ".closed")
+    orig_uid = int(meta["orig_uid"])
+    orig_gid = int(meta["orig_gid"])
+    orig_mode = int(meta["orig_mode"])
+    last_hash = meta.get("last_hash", "")
+
+    # Registra il proprio PID nel meta root-owned
+    try:
+        meta["watcher_pid"] = os.getpid()
+        with open(meta_path, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh)
+        os.chmod(meta_path, 0o600)
+    except Exception:
+        pass
+
+    last_mtime_ns = 0
+    last_size = -1
+    last_activity = time.monotonic()
+
+    def try_sync_once() -> bool:
+        nonlocal last_mtime_ns, last_size, last_hash, last_activity
+        if not os.path.exists(staging_path) or os.path.islink(staging_path):
+            return False
+        st = os.lstat(staging_path)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        if st.st_mtime_ns == last_mtime_ns and st.st_size == last_size:
+            return True
+        data = read_regular_file_nofollow(staging_path)
+        digest = sha256_bytes(data)
+        last_mtime_ns = st.st_mtime_ns
+        last_size = st.st_size
+        if digest != last_hash:
+            sync_bytes_to_target(target_path, data, orig_uid, orig_gid, orig_mode)
+            last_hash = digest
+            last_activity = time.monotonic()
+        return True
+
+    try:
+        if os.path.exists(staging_path):
+            st0 = os.lstat(staging_path)
+            last_mtime_ns = st0.st_mtime_ns
+            last_size = st0.st_size
+        while True:
+            time.sleep(0.25)
+            if os.path.exists(closed_marker):
+                try:
+                    try_sync_once()
+                except Exception:
+                    pass
+                break
+            try:
+                ok = try_sync_once()
+                if not ok:
+                    break
+            except Exception:
+                pass
+            if time.monotonic() - last_activity > SUDO_IDLE_TIMEOUT:
+                break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        except Exception:
+            pass
+    return 0
+
+
+def prepare_sudo_staging(abs_target: str, user_pw) -> tuple[str, str]:
+    target_real = os.path.realpath(abs_target) if os.path.exists(abs_target) else abs_target
+    stop_previous_watcher_for_target(target_real, user_pw.pw_uid)
+
+    if os.path.isdir(abs_target):
+        raise IsADirectoryError(f"'{abs_target}' è una cartella, specifica un file.")
+
+    if os.path.exists(abs_target):
+        st = os.stat(abs_target)
+        orig_uid, orig_gid = st.st_uid, st.st_gid
+        orig_mode = stat.S_IMODE(st.st_mode)
+        with open(abs_target, "rb") as fh:
+            initial_bytes = fh.read()
+    else:
+        orig_uid, orig_gid = 0, 0
+        orig_mode = 0o644
+        initial_bytes = b""
+
+    token = secrets.token_hex(8)
+    staging_dir = f"/tmp/livia-sudo-{user_pw.pw_uid}-{token}"
+    os.makedirs(staging_dir, mode=0o700, exist_ok=False)
+    os.chown(staging_dir, user_pw.pw_uid, user_pw.pw_gid)
+
+    basename = os.path.basename(abs_target) or "document.txt"
+    staging_path = os.path.join(staging_dir, basename)
+    fd = os.open(staging_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, initial_bytes)
+        os.fchown(fd, user_pw.pw_uid, user_pw.pw_gid)
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+    meta_path = os.path.join(staging_dir, ".meta.json")
+    meta = {
+        "target_path": abs_target,
+        "target_real": target_real,
+        "staging_path": staging_path,
+        "staging_dir": staging_dir,
+        "orig_uid": orig_uid,
+        "orig_gid": orig_gid,
+        "orig_mode": orig_mode,
+        "last_hash": sha256_bytes(initial_bytes),
+        "watcher_pid": 0,
+    }
+    mfd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(mfd, json.dumps(meta).encode("utf-8"))
+        os.fchown(mfd, 0, 0)
+        os.fchmod(mfd, 0o600)
+    finally:
+        os.close(mfd)
+
     subprocess.Popen(
-        [browser, "--new-window", f"--app={url}"],
+        [sys.executable, os.path.abspath(__file__), "--_watch-sudo", meta_path],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+    return staging_path, abs_target
 
 
 def main() -> int:
-    browser = find_browser()
+    # Modalità interna watcher root per live-sync sudoedit
+    if len(sys.argv) >= 3 and sys.argv[1] == "--_watch-sudo":
+        return run_sudo_watcher(sys.argv[2])
+
+    raw_args = list(sys.argv[1:])
+    want_sudo = False
+    file_args = []
+    for a in raw_args:
+        if a in ("--sudo", "-s"):
+            want_sudo = True
+        elif a.strip():
+            file_args.append(a)
+
+    # Se l'utente normale chiede esplicitamente --sudo, rilancia se stesso tramite sudo preservando l'ambiente grafico
+    if want_sudo and os.geteuid() != 0:
+        sudo_bin = shutil.which("sudo")
+        if not sudo_bin:
+            sys.stderr.write("livia-open: comando 'sudo' non trovato.\\n")
+            return 1
+        os.execvp(sudo_bin, [sudo_bin, "-E", sys.executable, os.path.abspath(__file__), *file_args])
+        return 0
+
+    is_root = os.geteuid() == 0
+    user_pw = resolve_desktop_user() if is_root else None
+    if is_root and user_pw is None:
+        sys.stderr.write(
+            "livia-open: impossibile individuare l'utente desktop non privilegiato (SUDO_USER non trovato).\\n"
+        )
+        return 1
+
+    user_env = build_user_env(user_pw) if user_pw else None
+    browser = find_browser(user_env)
     if not browser:
         sys.stderr.write("livia-open: nessun browser Chromium/Chrome trovato (imposta LIVIA_BROWSER).\\n")
         return 1
 
-    ensure_bridge_running()
+    ensure_bridge_running(user_pw)
 
-    args = [a for a in sys.argv[1:] if a.strip()]
-    if not args:
+    if not file_args:
         nonce = f"{int(time.time() * 1000)}-{os.getpid()}"
-        launch_url(browser, f"{LIVIA_ORIGIN}/?win={nonce}")
+        launch_url(browser, f"{LIVIA_ORIGIN}/?win={nonce}", user_pw)
         return 0
 
-    for idx, raw_arg in enumerate(args):
-        abs_path = normalize_arg_path(raw_arg)
-        encoded_path = urllib.parse.quote(abs_path, safe="/")
+    user_home = user_pw.pw_dir if user_pw else ""
+    for idx, raw_arg in enumerate(file_args):
+        abs_path = normalize_arg_path(raw_arg, user_home)
         nonce = f"{int(time.time() * 1000)}-{os.getpid()}-{idx}"
-        url = f"{LIVIA_ORIGIN}/?file={encoded_path}&win={nonce}"
-        launch_url(browser, url)
+        if is_root:
+            try:
+                staging_path, real_target = prepare_sudo_staging(abs_path, user_pw)
+            except Exception as exc:
+                sys.stderr.write(f"livia-open (sudo): impossibile preparare '{abs_path}': {exc}\\n")
+                continue
+            enc_staging = urllib.parse.quote(staging_path, safe="/")
+            enc_target = urllib.parse.quote(real_target, safe="/")
+            url = f"{LIVIA_ORIGIN}/?file={enc_staging}&sudoTarget={enc_target}&win={nonce}"
+            launch_url(browser, url, user_pw)
+        else:
+            encoded_path = urllib.parse.quote(abs_path, safe="/")
+            url = f"{LIVIA_ORIGIN}/?file={encoded_path}&win={nonce}"
+            launch_url(browser, url, None)
 
     return 0
 
@@ -868,6 +1334,10 @@ export function generateLiviaOpenInstallCommand(params: {
     'chmod 700 ~/.local/bin/livia-open',
     'echo "File eseguibile livia-open installato: ~/.local/bin/livia-open"',
   ].join(' && ');
+}
+
+export function generateSudoSymlinkCommand(): string {
+  return 'sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open && echo "livia-open abilitato anche sotto sudo (/usr/local/bin/livia-open)"';
 }
 
 export function generateFileManagerApriRules(): string {
@@ -904,8 +1374,15 @@ export function generateQuickStartCommand(params: {
   token: string;
   origin: string;
   appUrl?: string;
+  allowFullFilesystem?: boolean;
 }): string {
-  const script = generateLocalBridgePythonScript(params);
+  const allowFullFs = params.allowFullFilesystem !== false;
+  const script = generateLocalBridgePythonScript({
+    port: params.port,
+    token: params.token,
+    origin: params.origin,
+    allowFullFilesystem: allowFullFs,
+  });
   const b64 = encodeUtf8Base64(script);
   const openScript = generateLiviaOpenPythonScript({
     port: params.port,
@@ -914,14 +1391,15 @@ export function generateQuickStartCommand(params: {
   const openB64 = encodeUtf8Base64(openScript);
   return [
     'mkdir -p ~/.local/bin',
+    '(systemctl --user stop livia-bridge.service 2>/dev/null || true)',
+    '(pkill -f "[l]ivia-bridge.py" 2>/dev/null || true)',
     '([ -d ~/.local/bin/livia-open ] && rmdir ~/.local/bin/livia-open 2>/dev/null || true)',
     `printf '%s' '${b64}' | base64 -d > ~/.local/bin/livia-bridge.py`,
     'chmod 700 ~/.local/bin/livia-bridge.py',
     `printf '%s' '${openB64}' | base64 -d > ~/.local/bin/livia-open`,
     'chmod 700 ~/.local/bin/livia-open',
-    'pkill -f livia-bridge.py 2>/dev/null || true',
     'nohup python3 ~/.local/bin/livia-bridge.py >/tmp/livia-bridge.log 2>&1 &',
-    `sleep 0.4 && echo "LiViA Bridge + file eseguibile livia-open pronti in ~/.local/bin (porta 127.0.0.1:${params.port})"`,
+    `sleep 0.4 && echo "LiViA Bridge (${allowFullFs ? 'Full-FS' : 'HOME-only'}) + livia-open pronti in ~/.local/bin (127.0.0.1:${params.port})"`,
   ].join(' && ');
 }
 
@@ -930,8 +1408,15 @@ export function generateSystemdInstallCommand(params: {
   token: string;
   origin: string;
   appUrl?: string;
+  allowFullFilesystem?: boolean;
 }): string {
-  const script = generateLocalBridgePythonScript(params);
+  const allowFullFs = params.allowFullFilesystem !== false;
+  const script = generateLocalBridgePythonScript({
+    port: params.port,
+    token: params.token,
+    origin: params.origin,
+    allowFullFilesystem: allowFullFs,
+  });
   const b64 = encodeUtf8Base64(script);
   const openScript = generateLiviaOpenPythonScript({
     port: params.port,
@@ -944,6 +1429,7 @@ export function generateSystemdInstallCommand(params: {
     'After=network.target',
     '',
     '[Service]',
+    `Environment=LIVIA_ALLOW_FULL_FS=${allowFullFs ? '1' : '0'}`,
     'ExecStart=/usr/bin/python3 %h/.local/bin/livia-bridge.py',
     'Restart=on-failure',
     'RestartSec=2',
@@ -954,14 +1440,17 @@ export function generateSystemdInstallCommand(params: {
   const unitB64 = encodeUtf8Base64(unit);
   return [
     'mkdir -p ~/.local/bin ~/.config/systemd/user',
+    '(systemctl --user stop livia-bridge.service 2>/dev/null || true)',
+    '(pkill -f "[l]ivia-bridge.py" 2>/dev/null || true)',
     '([ -d ~/.local/bin/livia-open ] && rmdir ~/.local/bin/livia-open 2>/dev/null || true)',
     `printf '%s' '${b64}' | base64 -d > ~/.local/bin/livia-bridge.py`,
     'chmod 700 ~/.local/bin/livia-bridge.py',
     `printf '%s' '${openB64}' | base64 -d > ~/.local/bin/livia-open`,
     'chmod 700 ~/.local/bin/livia-open',
     `printf '%s' '${unitB64}' | base64 -d > ~/.config/systemd/user/livia-bridge.service`,
-    'pkill -f livia-bridge.py 2>/dev/null || true',
-    'systemctl --user daemon-reload && systemctl --user enable --now livia-bridge.service',
+    'systemctl --user daemon-reload',
+    'systemctl --user enable livia-bridge.service',
+    'systemctl --user restart livia-bridge.service',
     'systemctl --user --no-pager status livia-bridge.service | head -n 5',
   ].join(' && ');
 }
@@ -970,6 +1459,7 @@ export function downloadLocalBridgeScript(params: {
   port: number;
   token: string;
   origin: string;
+  allowFullFilesystem?: boolean;
 }): void {
   const script = generateLocalBridgePythonScript(params);
   const blob = new Blob([script], { type: 'text/x-python;charset=utf-8' });

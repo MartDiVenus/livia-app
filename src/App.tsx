@@ -203,7 +203,7 @@ import {
   detectFileFormatFromName,
   PosixResolvedFile,
 } from './utils/posixFileSystem';
-import { isLocalBridgeEnabled, pingLocalBridge, saveLocalBridgeConfig } from './utils/localPosixBridge';
+import { isLocalBridgeEnabled, pingLocalBridge, saveLocalBridgeConfig, notifySudoSessionClose } from './utils/localPosixBridge';
 import { MarkdownPreview } from './components/MarkdownPreview';
 import { TableOfContents } from './components/TableOfContents';
 
@@ -257,6 +257,26 @@ const extractLaunchFilePathFromUrl = (rawUrl: string): string | null => {
   }
 };
 
+const extractSudoTargetFromUrl = (rawUrl: string): string | null => {
+  try {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+    const parsed = new URL(rawUrl, base);
+    const target = parsed.searchParams.get('sudoTarget');
+    if (target && target.trim()) return target.trim();
+    if (parsed.hash) {
+      const hashClean = parsed.hash.replace(/^#\/?/, '');
+      if (hashClean.includes('=')) {
+        const hp = new URLSearchParams(hashClean);
+        const hTarget = hp.get('sudoTarget');
+        if (hTarget && hTarget.trim()) return hTarget.trim();
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
 export default function App() {
   // Config States (determined by .lvarc and device type)
   const [showLineNumbers, setShowLineNumbers] = useState<boolean>(true);
@@ -273,6 +293,8 @@ export default function App() {
   const [initialPosixModalPath, setInitialPosixModalPath] = useState<string>('');
   const [initialPosixModalAction, setInitialPosixModalAction] = useState<PosixActionType>('open');
   const [activePosixPath, setActivePosixPath] = useState<string | null>(null);
+  const [activeSudoTarget, setActiveSudoTarget] = useState<string | null>(null);
+  const activeSudoStagingRef = useRef<string | null>(null);
   const [pendingPosixBar, setPendingPosixBar] = useState<{
     path: string;
     action: PosixActionType;
@@ -1864,8 +1886,8 @@ export default function App() {
     );
   };
 
-  // Open a POSIX file path passed via URL query/hash (?file=/path/to/doc.md)
-  const openExternalFilePath = async (rawPath: string) => {
+  // Open a POSIX file path passed via URL query/hash (?file=/path/to/doc.md&sudoTarget=/etc/fstab)
+  const openExternalFilePath = async (rawPath: string, sudoTarget?: string | null) => {
     try {
       if (!isLocalBridgeEnabled()) {
         const probe = await pingLocalBridge(500);
@@ -1878,6 +1900,22 @@ export default function App() {
       isInitialUrlLaunchPendingRef.current = false;
       await applyResolvedPosixFile(resolved, 'open');
       setPendingPosixBar(null);
+      if (sudoTarget) {
+        activeSudoStagingRef.current = resolved.posixPath;
+        setActiveSudoTarget(sudoTarget);
+        showToast(
+          lang === 'it'
+            ? `SUDO live-sync attivo su "${sudoTarget}" — ogni :w aggiorna il file originale come root.`
+            : `SUDO live-sync active on "${sudoTarget}" — every :w updates the original file as root.`,
+          'info'
+        );
+      } else {
+        if (activeSudoStagingRef.current && activeSudoStagingRef.current !== resolved.posixPath) {
+          notifySudoSessionClose(activeSudoStagingRef.current);
+          activeSudoStagingRef.current = null;
+        }
+        setActiveSudoTarget(null);
+      }
     } catch (err: any) {
       isInitialUrlLaunchPendingRef.current = false;
       const code = err?.code;
@@ -1924,7 +1962,7 @@ export default function App() {
     try {
       const url = new URL(window.location.href);
       let changed = false;
-      for (const k of ['file', 'path', 'open', 'e', 'win']) {
+      for (const k of ['file', 'path', 'open', 'e', 'win', 'sudoTarget']) {
         if (url.searchParams.has(k)) {
           url.searchParams.delete(k);
           changed = true;
@@ -1935,7 +1973,7 @@ export default function App() {
         if (hashClean.includes('=')) {
           const hp = new URLSearchParams(hashClean);
           let hashChanged = false;
-          for (const k of ['file', 'path', 'open', 'e', 'win']) {
+          for (const k of ['file', 'path', 'open', 'e', 'win', 'sudoTarget']) {
             if (hp.has(k)) {
               hp.delete(k);
               hashChanged = true;
@@ -1955,6 +1993,30 @@ export default function App() {
     } catch {}
   };
 
+  // Clean up detached sudo live-sync staging directory when switching files or closing the window
+  useEffect(() => {
+    if (activeSudoStagingRef.current && activePosixPath !== activeSudoStagingRef.current) {
+      notifySudoSessionClose(activeSudoStagingRef.current);
+      activeSudoStagingRef.current = null;
+      setActiveSudoTarget(null);
+    }
+  }, [activePosixPath]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleUnload = () => {
+      if (activeSudoStagingRef.current) {
+        notifySudoSessionClose(activeSudoStagingRef.current);
+      }
+    };
+    window.addEventListener('beforeunload', handleUnload);
+    window.addEventListener('pagehide', handleUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleUnload);
+      window.removeEventListener('pagehide', handleUnload);
+    };
+  }, []);
+
   // PWA File Handling API (launchQueue) + URL ?file=/path/to/file launch support
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1962,12 +2024,14 @@ export default function App() {
     const triggerUrlPath = (rawUrl: string) => {
       const targetPath = extractLaunchFilePathFromUrl(rawUrl);
       if (!targetPath) return false;
-      if (lastHandledUrlLaunchRef.current === targetPath) return true;
-      lastHandledUrlLaunchRef.current = targetPath;
+      const sudoTarget = extractSudoTargetFromUrl(rawUrl);
+      const launchKey = `${targetPath}|${sudoTarget || ''}`;
+      if (lastHandledUrlLaunchRef.current === launchKey) return true;
+      lastHandledUrlLaunchRef.current = launchKey;
       cleanFileParamsFromAddressBar();
-      launchHandlersRef.current.openUrlPath(targetPath).finally(() => {
+      launchHandlersRef.current.openUrlPath(targetPath, sudoTarget).finally(() => {
         setTimeout(() => {
-          if (lastHandledUrlLaunchRef.current === targetPath) {
+          if (lastHandledUrlLaunchRef.current === launchKey) {
             lastHandledUrlLaunchRef.current = null;
           }
         }, 1200);
@@ -2168,6 +2232,7 @@ export default function App() {
           setIsPosixModalOpen(true);
         }}
         activePosixPath={activePosixPath}
+        activeSudoTarget={activeSudoTarget}
         isOnline={isOnline}
       />
 
@@ -2540,8 +2605,17 @@ export default function App() {
                 const diskRes = await writePosixFile(targetForPosix, val);
                 if (diskRes.writtenToDisk) {
                   setActivePosixPath(diskRes.posixPath);
+                  const isSudoSync = Boolean(
+                    activeSudoTarget &&
+                      activeSudoStagingRef.current &&
+                      diskRes.posixPath === activeSudoStagingRef.current
+                  );
                   showToast(
-                    lang === 'it'
+                    isSudoSync
+                      ? lang === 'it'
+                        ? `Salvato e sincronizzato con SUDO su ${activeSudoTarget}!`
+                        : `Saved and live-synced with SUDO to ${activeSudoTarget}!`
+                      : lang === 'it'
                       ? `File "${name}" sovrascritto su disco (${diskRes.posixPath}) e salvato in archivio.`
                       : `File "${name}" overwritten on disk (${diskRes.posixPath}) and saved to workspace.`,
                     'success'
@@ -3991,15 +4065,39 @@ export default function App() {
 
                       <div className="pt-2 border-t border-gray-100 dark:border-[#2D2D2D]">
                         <p className="font-bold text-gray-800 dark:text-zinc-200 mb-1">
-                          {lang === 'it' ? '3. Verifica, Diagnostica (senza sudo) & Offline:' : '3. Verification, Diagnostics (no sudo) & Offline:'}
+                          {lang === 'it' ? '3. Cartelle fuori $HOME (/mnt) & Modalità SUDO:' : '3. Paths outside $HOME (/mnt) & SUDO Mode:'}
+                        </p>
+                        <ul className="space-y-1 list-disc pl-4 leading-snug">
+                          <li>
+                            <strong>{lang === 'it' ? 'Tutto il filesystem (es. /mnt, /media):' : 'Full filesystem (e.g. /mnt, /media):'}</strong>{' '}
+                            {lang === 'it'
+                              ? 'il Bridge abilita di default l\'intero filesystem rispettando i permessi Linux dell\'utente (blocca sempre ~/.ssh e ~/.gnupg). Se avevi una versione precedente del Bridge, riesegui "Auto-avvio systemd" da POSIX / ID.'
+                              : 'the Bridge enables the full filesystem by default respecting Linux user permissions (always blocking ~/.ssh and ~/.gnupg). If upgrading from an older Bridge, re-run "systemd auto-start" in POSIX / ID.'}
+                          </li>
+                          <li>
+                            <strong>{lang === 'it' ? 'Abilita sudo su Debian/Ubuntu (1 volta):' : 'Enable sudo on Debian/Ubuntu (once):'}</strong>{' '}
+                            <code>sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open</code>
+                          </li>
+                          <li>
+                            <strong>{lang === 'it' ? 'Da terminale o File Manager con sudo:' : 'From terminal or sudo File Manager:'}</strong>{' '}
+                            {lang === 'it'
+                              ? 'usa sudo livia-open \'/etc/fstab\' (o avvia il file manager con sudo e premi x): livia-open eredita sudo automaticamente, tiene Chrome sull\'utente normale e sincronizza ogni :w in tempo reale preservando proprietario e permessi.'
+                              : 'run sudo livia-open \'/etc/fstab\' (or launch your file manager with sudo and press x): livia-open inherits sudo automatically, keeps Chrome unprivileged, and live-syncs every :w preserving owner and permissions.'}
+                          </li>
+                        </ul>
+                      </div>
+
+                      <div className="pt-2 border-t border-gray-100 dark:border-[#2D2D2D]">
+                        <p className="font-bold text-gray-800 dark:text-zinc-200 mb-1">
+                          {lang === 'it' ? '4. Verifica, Diagnostica (senza sudo) & Offline:' : '4. Verification, Diagnostics (no sudo) & Offline:'}
                         </p>
                         <pre className="p-2 rounded-lg bg-gray-900 text-amber-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
 {`systemctl --user status livia-bridge\nls -lh ~/.local/bin/livia-*\nwhich livia-open`}
                         </pre>
                         <p className="mt-1.5 leading-snug">
                           {lang === 'it'
-                            ? 'Con il bridge attivo su 127.0.0.1:41937, :e, :r, :tear e :w leggono e salvano direttamente su disco in $HOME anche al 100% offline (solo AI/Drive si mettono in pausa senza rete). Se ls -lh mostra una cartella (d...) per livia-open, rimuovila con rmdir ~/.local/bin/livia-open e riesegui il comando da POSIX / ID.'
-                            : 'With the bridge active on 127.0.0.1:41937, :e, :r, :tear, and :w read and save directly on disk inside $HOME even 100% offline (only AI/Drive pause without network). If ls -lh shows a directory (d...) for livia-open, remove it with rmdir ~/.local/bin/livia-open and re-run from POSIX / ID.'}
+                            ? 'Con il bridge attivo su 127.0.0.1:41937, :e, :r, :tear e :w leggono e salvano direttamente su disco anche al 100% offline (solo AI/Drive si mettono in pausa senza rete).'
+                            : 'With the bridge active on 127.0.0.1:41937, :e, :r, :tear, and :w read and save directly on disk even 100% offline (only AI/Drive pause without network).'}
                         </p>
                       </div>
 
