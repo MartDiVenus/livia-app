@@ -21,11 +21,19 @@ export function TableOfContents({ content, onNavigate, lang, activeLine = 1 }: T
   const toc = useMemo(() => {
     const lines = content.split('\n');
     const items: TOCItem[] = [];
+    let inFence = false;
     
     // Simple markdown regex for headers (e.g. "## Title")
     const headerRegex = /^(#{1,6})\s+(.*)$/;
     
-    lines.forEach((line, index) => {
+    lines.forEach((rawLine, index) => {
+      const line = rawLine.replace(/\r$/, '');
+      const trimmed = line.trim();
+      if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+        inFence = !inFence;
+        return;
+      }
+      if (inFence) return;
       const match = line.match(headerRegex);
       if (match) {
         items.push({

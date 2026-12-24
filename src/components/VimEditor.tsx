@@ -785,8 +785,15 @@ export function VimEditor({
 
   // Debounced + deferred content for Markdown preview & TOC (keeps editor typing instant on 66 KB+ docs)
   const [debouncedPreviewContent, setDebouncedPreviewContent] = useState(content);
+  const lastPreviewSessionRef = useRef(fileSessionId);
   useEffect(() => {
-    if (!showPreview) return;
+    const sessionChanged = lastPreviewSessionRef.current !== fileSessionId;
+    if (sessionChanged) {
+      lastPreviewSessionRef.current = fileSessionId;
+      setDebouncedPreviewContent(content);
+      return;
+    }
+    if (!showPreview && !showToc) return;
     if (content.length <= 12000) {
       setDebouncedPreviewContent(content);
       return;
@@ -795,7 +802,7 @@ export function VimEditor({
       setDebouncedPreviewContent(content);
     }, 180);
     return () => clearTimeout(timer);
-  }, [content, showPreview]);
+  }, [content, showPreview, showToc, fileSessionId]);
   const deferredPreviewContent = useDeferredValue(debouncedPreviewContent);
 
   // Attach dedicated Layer-1 Normal-mode command capture controller on touch devices

@@ -2896,6 +2896,54 @@ export default function App() {
 
               const baseName = cleanTarget.split(/[\/\\]/).pop() || cleanTarget;
               const pathLike = isPosixPathLike(cleanTarget);
+              const lowerBase = baseName.toLowerCase();
+
+              // Built-in virtual manuals & .lvarc (bare filename without path separators):
+              // Always open LiViA's built-in virtual document instead of creating an empty disk file via POSIX Bridge.
+              if (!pathLike) {
+                const builtinMap: Record<string, () => FileData> = {
+                  'help.md': () => getHelpTemplate(lang),
+                  'help.txt': () => getHelpTemplate(lang),
+                  'help_colors.md': () => getHelpColorsTemplate(lang),
+                  'help_figures.md': () => getHelpFiguresTemplate(lang),
+                  'help_tables.md': () => getHelpTablesTemplate(lang),
+                  'help_ai.md': () => getHelpAiTemplate(lang),
+                };
+                if (builtinMap[lowerBase]) {
+                  const builtIn = builtinMap[lowerBase]();
+                  setFileHistory(prev => [...prev, filename]);
+                  setVirtualFiles(prev => [
+                    ...prev.filter(f => f.name !== builtIn.name && !(builtIn.name === 'help.md' && f.name === 'help.txt')),
+                    builtIn,
+                  ]);
+                  setContent(builtIn.content);
+                  setFilename(builtIn.name);
+                  setFormat(builtIn.format);
+                  setActivePosixPath(null);
+                  setActiveDriveFileId(null);
+                  setFileSessionId(prev => prev + 1);
+                  showToast(
+                    lang === 'it'
+                      ? `Aperto manuale "${builtIn.name}" (navigabile in Albero/Outline).`
+                      : `Opened manual "${builtIn.name}" (navigable in Outline).`,
+                    'info'
+                  );
+                  return { found: true, name: builtIn.name };
+                }
+                if (lowerBase === '.lvarc') {
+                  const existingLvarc = virtualFiles.find(f => f.name === '.lvarc') || getLvarcTemplate(lang, checkIsMobile());
+                  setFileHistory(prev => [...prev, filename]);
+                  setContent(existingLvarc.content);
+                  setFilename('.lvarc');
+                  setFormat('txt');
+                  setActivePosixPath(null);
+                  setActiveDriveFileId(null);
+                  setFileSessionId(prev => prev + 1);
+                  showToast(lang === 'it' ? 'Aperto file di configurazione ".lvarc".' : 'Opened ".lvarc" configuration file.', 'info');
+                  return { found: true, name: '.lvarc' };
+                }
+              }
+
               const hasMountedRoot = hasAnyPosixAuthorization();
 
               if (pathLike || hasMountedRoot) {
@@ -3147,11 +3195,18 @@ export default function App() {
               // 11. Default general help guide (:he or :help directly opens help.md for Outline navigation)
               else {
                 const helpFile = getHelpTemplate(lang);
+                setFileHistory(prev => [...prev, filename]);
                 setVirtualFiles(prev => [...prev.filter(f => f.name !== 'help.md' && f.name !== 'help.txt'), helpFile]);
                 setContent(helpFile.content);
                 setFilename('help.md');
                 setFormat('md');
+                setActivePosixPath(null);
+                setActiveDriveFileId(null);
                 setFileSessionId(prev => prev + 1);
+                if (!checkIsMobile()) {
+                  setShowCheatsheet(true);
+                  setSidebarTab('outline');
+                }
                 showToast(
                   lang === 'it'
                     ? 'Aperto manuale "help.md" (navigabile dalla scheda Albero/Outline)!'
