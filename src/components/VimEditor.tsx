@@ -203,7 +203,7 @@ interface VimEditorProps {
   onReadFileState: (name: string) => string | null | Promise<string | null>;
   onOpenFileState?: (targetName: string) => { found: boolean; name: string } | Promise<{ found: boolean; name: string }>;
   onTearFileState?: (target: string) => { found: boolean; name: string; content?: string } | Promise<{ found: boolean; name: string; content?: string }>;
-  onCloseFileState?: (force: boolean) => { success: boolean; message: string; isEmptyHistory?: boolean };
+  onCloseFileState?: (force: boolean, options?: { afterWrite?: boolean }) => { success: boolean; message: string; isEmptyHistory?: boolean };
   onShowHelp?: (topic?: string) => void;
   onAiCommand?: (action: 'prompt' | 'translate' | 'latin', arg: string, textToProcess: string, isSelection: boolean, onInsert: (newText: string, isUpdate?: boolean) => void) => Promise<void>;
   lang?: 'it' | 'en';

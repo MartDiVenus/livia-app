@@ -19,7 +19,7 @@ export interface VimCommandsContext {
   onReadFileState?: (name: string) => string | null | Promise<string | null>;
   onOpenFileState?: (targetName: string) => { found: boolean; name: string } | Promise<{ found: boolean; name: string }>;
   onTearFileState?: (target: string) => { found: boolean; name: string; content?: string } | Promise<{ found: boolean; name: string; content?: string }>;
-  onCloseFileState?: (force: boolean) => { message: string } | void;
+  onCloseFileState?: (force: boolean, options?: { afterWrite?: boolean }) => { message: string } | void;
   onShowHelp?: (cmd?: string) => void;
   onAiCommand?: (
     type: 'prompt' | 'translate' | 'latin',
@@ -120,9 +120,9 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
 
   Vim.defineEx('quit', 'q', (_cm: any, params: any) => {
     const { lang, onCloseFileState, showFlashMessage } = getCtx();
-    const force = params?.argString?.trim() === '!';
+    const force = Boolean(params?.bang) || params?.argString?.trim() === '!';
     if (onCloseFileState) {
-      const res = onCloseFileState(force);
+      const res = onCloseFileState(force, { afterWrite: false });
       if (res && res.message) {
         showFlashMessage(res.message);
       } else {
@@ -133,11 +133,12 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
 
   Vim.defineEx('wq', 'wq', async (cm: any, params: any) => {
     const { lang, filename, content, onSaveFileState, onCloseFileState, showFlashMessage } = getCtx();
-    const rawTarget = params?.argString?.trim() || filename;
+    const cleanedArg = (params?.argString || '').trim().replace(/^!\s*/, '');
+    const rawTarget = cleanedArg || filename;
     const currentText = cm?.getValue ? cm.getValue() : content;
     await onSaveFileState(rawTarget, currentText);
     if (onCloseFileState) {
-      const res = onCloseFileState(true);
+      const res = onCloseFileState(true, { afterWrite: true });
       if (res && res.message) {
         showFlashMessage(res.message);
       } else {

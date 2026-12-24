@@ -295,6 +295,7 @@ export default function App() {
   const [activePosixPath, setActivePosixPath] = useState<string | null>(null);
   const [activeSudoTarget, setActiveSudoTarget] = useState<string | null>(null);
   const activeSudoStagingRef = useRef<string | null>(null);
+  const lastSavedSnapshotRef = useRef<{ filename: string; content: string } | null>(null);
   const [pendingPosixBar, setPendingPosixBar] = useState<{
     path: string;
     action: PosixActionType;
@@ -575,6 +576,11 @@ export default function App() {
       setFileSessionId(prev => prev + 1);
     }
   }, [filename, content, lang]);
+
+  // Snapshot the cleanly loaded buffer content on every file switch so :q accurately detects unsaved edits
+  useEffect(() => {
+    lastSavedSnapshotRef.current = { filename, content };
+  }, [fileSessionId]);
 
   // Debounced localStorage persistence (never blocks keystrokes on 66 KB+ documents)
   useEffect(() => {
@@ -2581,6 +2587,7 @@ export default function App() {
               });
               if (name.toLowerCase() === filename.toLowerCase()) {
                 setContent(val);
+                lastSavedSnapshotRef.current = { filename: name, content: val };
               }
               if (name === '.lvarc') {
                 reloadLvarc(val);
@@ -2727,12 +2734,24 @@ export default function App() {
                 return fallbackFile ? fallbackFile.content : null;
               }
             }}
-            onCloseFileState={(force: boolean) => {
+            onCloseFileState={(force: boolean, options?: { afterWrite?: boolean }) => {
+              const savedSnap = lastSavedSnapshotRef.current;
               const currentSaved = virtualFiles.find(f => f.name.toLowerCase() === filename.toLowerCase());
-              const isModified = currentSaved ? currentSaved.content !== content : content.length > 0;
+              const isModified =
+                savedSnap && savedSnap.filename.toLowerCase() === filename.toLowerCase()
+                  ? sanitizeText(savedSnap.content) !== sanitizeText(content)
+                  : currentSaved
+                  ? sanitizeText(currentSaved.content) !== sanitizeText(content)
+                  : content.length > 0;
               
               if (!force && isModified) {
-                return { success: false, message: lang === 'it' ? "Errore: Nessun salvataggio dall'ultima modifica (aggiungi ! per scartare)" : "Error: No write since last change (add ! to override)" };
+                return {
+                  success: false,
+                  message:
+                    lang === 'it'
+                      ? "Errore: Modifiche non salvate (usa :q! per scartare o :wq per salvare e chiudere)"
+                      : "Error: No write since last change (use :q! to discard or :wq to save and quit)",
+                };
               }
               
               if (fileHistory.length > 0) {
@@ -2743,19 +2762,62 @@ export default function App() {
                 if (existing) {
                   setFilename(existing.name);
                   setContent(existing.content);
-                  const ext = existing.name.split('.').pop()?.toLowerCase();
-                  setFormat(ext === 'md' ? 'md' : ext === 'json' ? 'json' : ext === 'html' ? 'html' : 'txt');
+                  setFormat(existing.format);
                   setFileSessionId(prev => prev + 1);
-                  return { success: true, message: lang === 'it' ? `Tornato a "${existing.name}"` : `Returned to "${existing.name}"` };
+                  return {
+                    success: true,
+                    message: lang === 'it' ? `Tornato a "${existing.name}"` : `Returned to "${existing.name}"`,
+                  };
                 }
               }
               
-              // empty history
-              setFilename('');
-              setContent('');
-              setFormat('txt');
-              setFileSessionId(prev => prev + 1);
-              return { success: true, message: lang === 'it' ? 'Editor svuotato' : 'Editor cleared', isEmptyHistory: true };
+              // Last buffer: close the PWA / livia-open window cleanly (with graceful fallback for regular browser tabs)
+              const stagingToClose = activeSudoStagingRef.current;
+              const closeDelayMs = stagingToClose && options?.afterWrite ? 420 : 40;
+
+              window.setTimeout(() => {
+                if (stagingToClose) {
+                  activeSudoStagingRef.current = null;
+                  setActiveSudoTarget(null);
+                  void notifySudoSessionClose(stagingToClose);
+                }
+
+                try {
+                  window.close();
+                } catch {}
+
+                // If browser security blocked window.close() (regular manually-opened browser tab),
+                // fall back cleanly by clearing the buffer and reminding Ctrl+W / Alt+F4.
+                window.setTimeout(() => {
+                  if (!window.closed) {
+                    setFilename('');
+                    setContent('');
+                    setFormat('txt');
+                    setActivePosixPath(null);
+                    setActiveDriveFileId(null);
+                    setFileSessionId(prev => prev + 1);
+                    showToast(
+                      lang === 'it'
+                        ? 'Buffer chiuso. In una scheda browser normale premi Ctrl+W o Alt+F4 per chiudere la finestra.'
+                        : 'Buffer closed. In a regular browser tab press Ctrl+W or Alt+F4 to close the window.',
+                      'info'
+                    );
+                  }
+                }, 180);
+              }, closeDelayMs);
+
+              return {
+                success: true,
+                message:
+                  options?.afterWrite
+                    ? lang === 'it'
+                      ? 'Salvato — chiusura finestra...'
+                      : 'Saved — closing window...'
+                    : lang === 'it'
+                    ? 'Chiusura finestra...'
+                    : 'Closing window...',
+                isEmptyHistory: true,
+              };
             }}
             onTearFileState={async (rawTargetName) => {
               if (!rawTargetName) return { found: false, name: '' };
@@ -4070,9 +4132,9 @@ export default function App() {
                         <li><code>i</code> {lang === 'it' ? 'Modalità Inserimento' : 'Insert Mode'}</li>
                         <li><code>Esc</code> {lang === 'it' ? 'Modalità Comando (Normale)' : 'Command Mode (Normal)'}</li>
                         <li><code>v</code> {lang === 'it' ? 'Modalità Visuale' : 'Visual Mode'}</li>
-                        <li><code>:w</code> {lang === 'it' ? 'Salva (Virtuale)' : 'Save (Virtual)'}</li>
-                        <li><code>:q</code> {lang === 'it' ? 'Chiudi file corrente' : 'Close current file'}</li>
-                        <li><code>:he</code> {lang === 'it' ? 'Apri Manuale Completo' : 'Open Full Manual'}</li>
+                        <li><code>:w</code> {lang === 'it' ? 'Salva su disco (POSIX Bridge), workspace o Drive' : 'Save to disk (POSIX Bridge), workspace, or Drive'}</li>
+                        <li><code>:q</code> / <code>:q!</code> / <code>:wq</code> {lang === 'it' ? 'Torna al buffer precedente o chiude la finestra PWA sull\'ultimo file (Ctrl+W / Alt+F4 in scheda normale)' : 'Return to previous buffer or close PWA window on last file (Ctrl+W / Alt+F4 in regular tab)'}</li>
+                        <li><code>:he</code> {lang === 'it' ? 'Apri Manuale Completo (help.md navigabile in Albero/Outline)' : 'Open Full Manual (help.md navigable in Outline)'}</li>
                       </ul>
                     </div>
                   )}
