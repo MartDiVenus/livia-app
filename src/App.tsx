@@ -475,11 +475,10 @@ export default function App() {
     const txtFile = getTemplates(newLang)['txt'];
 
     setVirtualFiles(prev => prev.map(f => {
-      if (f.name === 'help.txt') return helpFile;
+      if (f.name === 'help.md' || f.name === 'help.txt') return helpFile;
       if (f.name === 'help_colors.md') return colorsFile;
       if (f.name === 'help_figures.md') return figuresFile;
       if (f.name === 'help_tables.md') return tablesFile;
-      if (f.name === 'help_ai.md') return getHelpAiTemplate(newLang);
       if (f.name === 'help_ai.md') return getHelpAiTemplate(newLang);
       if (f.name === '.lvarc') return lvarcFile;
       if (f.name === 'example.txt') {
@@ -492,7 +491,11 @@ export default function App() {
       return f;
     }));
 
-    if (filename === 'help.txt') setContent(helpFile.content);
+    if (filename === 'help.md' || filename === 'help.txt') {
+      setFilename('help.md');
+      setFormat('md');
+      setContent(helpFile.content);
+    }
     if (filename === 'help_colors.md') setContent(colorsFile.content);
     if (filename === 'help_figures.md') setContent(figuresFile.content);
     if (filename === 'help_tables.md') setContent(tablesFile.content);
@@ -508,42 +511,67 @@ export default function App() {
     setFileSessionId(prev => prev + 1);
   };
 
-  // Self-heal templates if previously corrupted by example.txt
+  // Self-heal templates & migrate legacy help.txt -> help.md (Markdown for Outline navigation)
   useEffect(() => {
     setVirtualFiles(prev => {
       const templates = getTemplates(lang);
+      const helpFile = getHelpTemplate(lang);
       const exampleIt = getTemplates('it')['txt'].content;
       const exampleEn = getTemplates('en')['txt'].content;
       let changed = false;
-      const healed = prev.map(f => {
+      let hasHelpMd = prev.some(f => f.name === 'help.md');
+      const healed: FileData[] = [];
+      for (const f of prev) {
         if (f.name === 'help.txt') {
-          const expectedHelp = getHelpTemplate(lang).content;
-          if (f.content === exampleIt || f.content === exampleEn) {
-            changed = true;
-            return { ...f, content: expectedHelp, format: 'txt' as FileFormat };
+          changed = true;
+          if (!hasHelpMd) {
+            healed.push(helpFile);
+            hasHelpMd = true;
           }
+          continue;
         }
+        if (f.name === 'help.md') {
+          if (f.content !== helpFile.content || f.format !== 'md') {
+            changed = true;
+            healed.push(helpFile);
+            continue;
+          }
+          healed.push(f);
+          continue;
+        }
+        let replaced = false;
         for (const [, tmpl] of Object.entries(templates)) {
           if (f.name === tmpl.name && f.name !== 'example.txt' && f.name !== 'esempio.txt') {
             if (f.content === exampleIt || f.content === exampleEn) {
               changed = true;
-              return { ...f, content: tmpl.content, format: tmpl.format };
+              healed.push({ ...f, content: tmpl.content, format: tmpl.format });
+              replaced = true;
+              break;
             }
           }
         }
-        return f;
-      });
+        if (!replaced) healed.push(f);
+      }
       return changed ? healed : prev;
     });
   }, [lang]);
 
-  // If current active file is help.txt that had example.txt content, heal active editor content
+  // Migrate active help.txt -> help.md or heal corrupted help.md
   useEffect(() => {
-    if (filename !== 'help.txt') return;
+    if (filename === 'help.txt') {
+      const helpFile = getHelpTemplate(lang);
+      setFilename('help.md');
+      setFormat('md');
+      setContent(helpFile.content);
+      setFileSessionId(prev => prev + 1);
+      return;
+    }
+    if (filename !== 'help.md') return;
     const exampleIt = getTemplates('it')['txt'].content;
     const exampleEn = getTemplates('en')['txt'].content;
     if (content === exampleIt || content === exampleEn) {
       setContent(getHelpTemplate(lang).content);
+      setFormat('md');
       setFileSessionId(prev => prev + 1);
     }
   }, [filename, content, lang]);
@@ -3096,6 +3124,8 @@ export default function App() {
                 normTopic.includes('terminale') ||
                 normTopic.includes('terminal') ||
                 normTopic.includes('apri') ||
+                normTopic.includes('sudo') ||
+                normTopic.includes('token') ||
                 normTopic.includes('offline')
               ) {
                 setShowCheatsheet(true);
@@ -3114,15 +3144,20 @@ export default function App() {
                 scrollToSection('guide-about-section');
                 showToast(lang === 'it' ? 'Aperta "Presentazione Ufficiale LiViA"!' : 'Opened "Official LiViA Presentation"!', 'info');
               }
-              // 11. Default general help guide (:he or :help directly opens help.txt)
+              // 11. Default general help guide (:he or :help directly opens help.md for Outline navigation)
               else {
                 const helpFile = getHelpTemplate(lang);
-                setVirtualFiles(prev => [...prev.filter(f => f.name !== 'help.txt'), helpFile]);
+                setVirtualFiles(prev => [...prev.filter(f => f.name !== 'help.md' && f.name !== 'help.txt'), helpFile]);
                 setContent(helpFile.content);
-                setFilename('help.txt');
-                setFormat('txt');
+                setFilename('help.md');
+                setFormat('md');
                 setFileSessionId(prev => prev + 1);
-                showToast(lang === 'it' ? 'Aperto file di guida "help.txt"!' : 'Opened "help.txt" guide file!', 'info');
+                showToast(
+                  lang === 'it'
+                    ? 'Aperto manuale "help.md" (navigabile dalla scheda Albero/Outline)!'
+                    : 'Opened "help.md" manual (navigable via Outline tab)!',
+                  'info'
+                );
               }
             }}
             lang={lang}
@@ -4083,6 +4118,12 @@ export default function App() {
                             {lang === 'it'
                               ? 'usa sudo livia-open \'/etc/fstab\' (o avvia il file manager con sudo e premi x): livia-open eredita sudo automaticamente, tiene Chrome sull\'utente normale e sincronizza ogni :w in tempo reale preservando proprietario e permessi.'
                               : 'run sudo livia-open \'/etc/fstab\' (or launch your file manager with sudo and press x): livia-open inherits sudo automatically, keeps Chrome unprivileged, and live-syncs every :w preserving owner and permissions.'}
+                          </li>
+                          <li>
+                            <strong>{lang === 'it' ? 'Sicurezza & "Rigenera token":' : 'Security & "Regenerate token":'}</strong>{' '}
+                            {lang === 'it'
+                              ? 'il bridge è protetto da una chiave segreta 256-bit (condivisa solo tra LiViA e livia-bridge.py) che blocca altri siti/processi locali. "Rigenera token" serve solo se sospetti che il token sia stato esposto: dopo averlo premuto riesegui "Auto-avvio systemd" per aggiornare lo script locale.'
+                              : 'the bridge is protected by a shared 256-bit secret key (blocking other local websites/processes). Use "Regenerate token" only if you suspect exposure, then re-run "systemd auto-start" to update the local script.'}
                           </li>
                         </ul>
                       </div>

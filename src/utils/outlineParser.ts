@@ -21,11 +21,20 @@ export function parseOutline(content: string, format: FileFormat): OutlineElemen
 
   const lines = content.split('\n');
   const elements: OutlineElement[] = [];
+  let inMarkdownFence = false;
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
+
+    if (format === 'md' || format === 'docx') {
+      if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+        inMarkdownFence = !inMarkdownFence;
+        continue;
+      }
+      if (inMarkdownFence) continue;
+    }
 
     // Calculate indentation level (using spaces/tabs)
     const leadingWhitespace = rawLine.match(/^\s*/)?.[0] || '';

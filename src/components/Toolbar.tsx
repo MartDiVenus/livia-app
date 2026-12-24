@@ -513,7 +513,7 @@ export function Toolbar({
               <option value="" className="dark:bg-[#16181D]">
                 {lang === 'it' ? 'Seleziona Template...' : 'Select Template...'}
               </option>
-              <option value="help" className="dark:bg-[#16181D]">{lang === 'it' ? 'Manuale LiViA (help.txt)' : 'LiViA Manual (help.txt)'}</option>
+              <option value="help" className="dark:bg-[#16181D]">{lang === 'it' ? 'Manuale LiViA (help.md)' : 'LiViA Manual (help.md)'}</option>
               <option value="txt" className="dark:bg-[#16181D]">Template TXT</option>
               <option value="md" className="dark:bg-[#16181D]">{lang === 'it' ? 'Guida MD' : 'MD Guide'}</option>
               <option value="docx" className="dark:bg-[#16181D]">{lang === 'it' ? 'Doc Word (DOCX)' : 'Word Doc (DOCX)'}</option>

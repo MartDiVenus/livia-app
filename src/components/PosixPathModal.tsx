@@ -1162,6 +1162,11 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                   });
                 }}
                 className="inline-flex items-center gap-1 text-zinc-400 hover:text-emerald-300 transition-colors cursor-pointer"
+                title={
+                  isIt
+                    ? 'Ruota la chiave segreta 256-bit condivisa tra LiViA e livia-bridge.py (impedisce ad altri siti/processi locali di usare il bridge). Utile solo se sospetti che il token sia stato esposto: dopo la rigenerazione riesegui "Auto-avvio systemd" o "Copia comando xterm".'
+                    : 'Rotates the shared 256-bit secret key between LiViA and livia-bridge.py (blocks other local websites/processes from using the bridge). Only needed if exposed; re-run "systemd auto-start" or "Copy terminal command" afterwards.'
+                }
               >
                 <KeyRound size={12} />
                 {isIt ? 'Rigenera token' : 'Regenerate token'}

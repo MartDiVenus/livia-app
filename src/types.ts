@@ -37,412 +37,353 @@ export const sanitizeText = (text: string): string => {
 };
 
 export const HELP_TEMPLATE_EN: FileData = {
-  name: "help.txt",
-  format: "txt",
-  content: `==============================================================================
-                        LIVIA MANUAL
-==============================================================================
+  name: "help.md",
+  format: "md",
+  content: `# LiViA Manual
 
-LiViA (Light Vi Again) is a hyper-lightweight, modal Vim-style text and code editor
-Designed for developers, engineers,
-and power users who demand terminal-grade efficiency paired with modern cloud features,
-LiViA seamlessly bridges lightweight offline text editing with Google Workspace™ integration.
+**LiViA** (*Light Vi Again*) is a hyper-lightweight, modal Vim-style text and code editor designed for developers, engineers, and power users who demand terminal-grade efficiency paired with modern cloud and Linux desktop features.
 
-🔑 Key Features & Capabilities:
-- Modal Editing Core: Authentic Vim experience featuring Normal, Insert, Command,
-  and Visual modes. Supports core Vim motions (g, G, 2g), deletions (dd, dw, [n]dw),
-  search navigation (/, n, N), undo/redo (u, .), and global string replacement (:%s/old/new/g).
+> Tip: Open the **Outline** tab in the left sidebar (or Markdown Preview) to jump directly to any section of this manual.
 
-- Google Workspace™ Integration: Direct two-way synchronization with Google Drive™
-  and Google Docs™. Open, edit, and push code snippets, notes, or documentation back
-  to your cloud storage without leaving your lightweight modal workflow.
+## Key Features & Capabilities
 
-- Google Gemini AI Assistant™: Powered by native Gemini AI™ integration to assist
-  with code refactoring, text summarization, auto-completion, and inline generation
-  directly inside your text buffer.
+- **Modal Editing Core**: Authentic Vim experience featuring Normal, Insert, Command, Search, and Visual modes. Supports core motions (\`g\`, \`G\`, \`2g\`), deletions (\`dd\`, \`dw\`, \`[n]dw\`), search (\`/\`, \`n\`, \`N\`), undo/repeat (\`u\`, \`.\`), and global string replacement (\`:%s/old/new/g\`).
+- **Linux POSIX Bridge & \`livia-open\`**: Direct local disk read/write across the entire Linux filesystem (including \`/mnt\` and \`/media\`), safe \`sudo\` live-sync editing, terminal launcher, and custom file manager integration — 100% offline.
+- **Google Workspace™ Integration**: Direct two-way synchronization with Google Drive™ and Google Docs™.
+- **Google Gemini™ AI Assistant**: Native Gemini AI™ integration for refactoring, summarization, translation, and inline generation directly inside your buffer.
+- **Multi-Format & Syntax Support**: Plain text, Markdown (\`.md\`), LaTeX (\`.tex\`), Word (\`.docx\`), XML, JSON, Python, Kotlin, JavaScript, TypeScript, C/C++, Rust, Go, SQL, and Bash.
+- **Document Export Suite**: Instant export to PDF, Word (\`.docx\`), Markdown, or LaTeX.
+- **Cross-Platform Clipboard & Typography**: Native Android GBoard and Linux (X11/Wayland) clipboard support, using **DejaVu Sans Mono** to keep ambiguous glyphs (\`l\`, \`I\`, \`1\`) clearly distinct.
+- **Customization & Themes**: Configurable via \`.lvarc\` with System Light, Dark, and OLED Dark themes.
 
-- Multi-Format & Syntax Support: Comprehensive highlighting and parser support for
-  plain text, Markdown (.md), LaTeX (.tex), XML, JSON, and primary code languages
-  including Python, Kotlin, JavaScript, C++, and Bash scripts.
+## Data Privacy & OAuth Scopes
 
-- Document Export Suite: Export your work instantly into cleanly formatted PDF
-  documents, Markdown, or TeX formats with precise line-numbering and syntax rendering.
+LiViA strictly accesses user data only to read and write files explicitly selected by the user via Google Drive™ and Google Docs™ integration. All local buffer processing remains on-device for maximum performance, security, and privacy.
 
-- Cross-Platform Clipboard & UX: Native integration with Android GBoard and Linux
-  (X11/Wayland) clipboards for smooth snippet tearing. Features an ultra-minimalist
-  terminal interface using the DejaVu Sans Mono typography to ensure absolute visual
-  distinction between ambiguous characters (l, I, 1).
+## In Memory of Bram Moolenaar
 
-- Customization & Themes: Fully customizable via configuration files. Includes native
-  System Light, Dark, and OLED Dark themes.
+In memory of **Bram Moolenaar (1961 – 2023)**, the altruistic creator of Vim. LiViA is a small and humble tribute to his engineering philosophy and encourages its users to support orphans in Uganda (via [ICCF Holland](https://iccf-holland.org)).
 
-🔒 Data Privacy & OAuth Scopes Usage:
-LiViA strictly accesses user data only to read and write files explicitly selected
-by the user via Google Drive™ and Google Docs™ integration. All processing for local
-editor buffers remains on-device, ensuring maximal performance, security, and data privacy.
+---
 
-------------------------------------------------------------------------------
-IN MEMORY OF BRAM MOOLENAAR
-------------------------------------------------------------------------------
-In memory of Bram Moolenaar (1961 - 2023), the altruistic creator of Vim. 
-LiViA is a small and humble tribute to his engineering philosophy and encourages 
-its users to support orphans in Uganda (via ICCF Holland).
+## 1. Working Modes
 
-------------------------------------------------------------------------------
-1. WORKING MODES
-------------------------------------------------------------------------------
-- Normal Mode (NORMAL): Navigation and execution of Vim commands.
-- Insert Mode (INSERT): Press 'i' (before cursor), 'a' (after cursor),
-  'o' (new line below), 'O' (new line above). Press <Esc> to return to Normal mode.
-- Command Mode (COMMAND): Press ':' in Normal mode to enter ex commands.
-- Search Mode (SEARCH): Press '/' in Normal mode to search for text.
-- Visual Mode (VISUAL): Press 'v' for text selection.
+| Mode | How to Enter | Purpose |
+| :--- | :--- | :--- |
+| **NORMAL** | \`<Esc>\` | Navigation and Vim commands |
+| **INSERT** | \`i\`, \`a\`, \`o\`, \`O\` | Typing text before/after cursor or on new line |
+| **COMMAND** | \`:\` (in Normal mode) | Ex commands (\`:w\`, \`:e\`, \`:set\`, \`:gem\`, \`:he\`) |
+| **SEARCH** | \`/\` (in Normal mode) | Forward search (\`n\` next, \`N\` previous) |
+| **VISUAL** | \`v\` / \`V\` | Character or line selection |
 
-------------------------------------------------------------------------------
-2. CURSOR NAVIGATION (Normal Mode)
-------------------------------------------------------------------------------
-- h, j, k, l or Arrows : Move Left, Down, Up, Right
-- 0                  : Jump to start of line
-- $                  : Jump to end of line
-- w / b              : Jump forward / backward by word
-- gg / G             : Jump to top / bottom of document
-- 2g / 5g            : Jump to specified line number (e.g., line 2 or 5)
+---
 
-------------------------------------------------------------------------------
-3. TEXT EDITING & REFORMATTING
-------------------------------------------------------------------------------
-- i / a / o / O      : Insert mode entry
-- r<char>            : Replace character under cursor
-- x                  : Delete character under cursor
-- dd / Ndd           : Delete current line / N lines
-- dw / Ndw           : Delete current word / N words
-- yy / Nyy           : Copy (yank) current line / N lines
-- p / P              : Paste after / before cursor
-- gq                 : Wrap and reformat paragraph to 'textwidth' (e.g. 80 cols)
-- u                  : Undo last change
-- .                  : Repeat last edit command
+## 2. Cursor Navigation (Normal Mode)
 
-------------------------------------------------------------------------------
-4. CODE FOLDING (SECTION GROUPING)
-------------------------------------------------------------------------------
-- zc                 : Close / Fold current block or section
-- zo                 : Open / Unfold current block or section
-- za                 : Toggle fold state (Close/Open)
-- zm                 : Fold all sections in document
-- zr                 : Unfold all sections in document
+| Keys | Action |
+| :--- | :--- |
+| \`h\`, \`j\`, \`k\`, \`l\` or Arrows | Move Left, Down, Up, Right |
+| \`0\` / \`$\` | Jump to start / end of line |
+| \`w\` / \`b\` | Jump forward / backward by word |
+| \`gg\` / \`G\` | Jump to top / bottom of document |
+| \`2g\` / \`5g\` | Jump to specified line number (e.g. line 2 or 5) |
 
-------------------------------------------------------------------------------
-5. EX COMMANDS (: Mode) & GOOGLE GEMINI AI
-------------------------------------------------------------------------------
-File & Workspace:
-- :w [filename]      : Save current file to workspace or Google Drive™
-- :q / :q!           : Close editor or force exit
-- :e <filename>      : Open or create a file in workspace (e.g., :e report.docx,
-                       :e main.py, :e .lvarc)
-- :r <filename>      : Insert content of another file at cursor position
+---
 
-Google Gemini™ AI Commands & AI Models:
-- :gem <instructions>: Process document or visual selection with Google Gemini™ AI
-                       (e.g., :gem summarize in 3 points, :gem proofread grammar,
-                       :gem optimize this code)
-- :gem model helium  : Set Gemini™ Helium (Elio) model (Fast, free tier: gemini-helium)
-- :gem model neon    : Set Gemini™ 4 Neon model (Advanced text & coding: gemini-4-neon)
-- :gem model carbon  : Set Gemini™ 4 Carbon model (Flagship deep reasoning: gemini-4-carbon)
-- :gem model <id>    : Set ANY custom or newly released Gemini model ID (e.g. gemini-helium)
-- :gem models refresh: Sync available Gemini models live from Google Gemini API
-- :gem which model   : Show the currently active Gemini™ model
+## 3. Text Editing & Reformatting
 
-* Personal API Key on Google AI Studio™ (aistudio.google.com/app/apikey):
-  - Metric Tracking Scope: Usage stats on Google AI Studio™ track strictly developer API calls
-    (e.g., from LiViA, Python scripts, or custom SDKs). They do NOT include or affect consumer web chat
-    (gemini.google.com), NotebookLM™ / Google Notebook™, or Google One™ AI Premium / Gemini Advanced™ plans.
-  - Personal Key ('set key=my_key') vs Consumer Credits: Using a personal API key created on Google AI Studio™
-    or LiViA's default system key draws solely from Google AI Studio™ developer Gemini API™ quotas (100% free Tier
-    or Google Cloud Billing™). It NEVER consumes or reduces your Google Gemini™ web chat usage, NotebookLM™ limits,
-    or Google One™ AI Premium subscription credits!
-  - Target Audiences & Usage Paths:
-    • General Public / End Users: Can use LiViA immediately for free without any key (using shared
-      system Secrets). To get dedicated rate limits, click 1-Click to get a free API key under
-      'Default Gemini Project'.
-    • Developers & Live OS Creators: Can pre-configure keys in .lvarc, Settings, or URL bookmarks (?key=...).
-  - Subscription vs API Plans:
-    • Free Tier API (Google AI Studio™): 100% free developer API access, no credit card needed.
-    • Gemini Advanced™ (Google One™ AI Premium): Consumer web chat subscription; independent from developer API Keys.
+| Command | Action |
+| :--- | :--- |
+| \`i\` / \`a\` / \`o\` / \`O\` | Enter Insert mode |
+| \`r<char>\` | Replace single character under cursor |
+| \`x\` | Delete character under cursor |
+| \`dd\` / \`Ndd\` | Delete current line / \`N\` lines |
+| \`dw\` / \`Ndw\` | Delete current word / \`N\` words |
+| \`yy\` / \`Nyy\` | Copy (yank) current line / \`N\` lines |
+| \`p\` / \`P\` | Paste after / before cursor |
+| \`gq\` | Wrap and reformat paragraph to \`textwidth\` (e.g. 80 cols) |
+| \`u\` / \`.\` | Undo last change / Repeat last edit |
 
-  💡 Interactive Visual Guide & Settings Reference:
-  - To enter your API Key or consult the interactive visual guide "🔑 Personal API Key & Subscriptions Distinction"
-    with 1-Click Google AI Studio™ generation, open the Sidebar Guide via command :he gem or :he key,
-    or open Editor Settings using the gear icon in the top toolbar.
+---
 
-Translations, Quotations & Formatting:
-- :tr <language>     : Instantly translate document or selection into specified
-                       language (e.g., :tr english, :tr italian, :tr latin,
-                       :tr french, :tr spanish, :tr german)
-- :lat [theme]        : Generate and insert a relevant Latin quotation with
-                       translation and commentary (e.g., :lat time, :lat love)
-- :gdoc / :gdocs     : Open Google Docs / Word .docx export & integration module
+## 4. Code Folding
 
-Editor Options (:set):
-- :set tw=80         : Set 'textwidth' line width for gq command
-- :set syntax=on|off : Enable or disable live syntax highlighting
-- :set folding=on|off: Enable or disable code folding controls
-- :set number/nonu   : Show or hide line numbers
-- :set wrap/nowrap   : Enable or disable automatic word wrapping
-- :set theme=dark|light|system : Set visual theme
-- :set lang=it|en    : Set interface language
-- :set fontsize=10-48: Set editor font size (default: 16 desktop, 20 mobile)
-- :%s/old/new/g      : Global find and replace
-- :he / :help        : Open this complete user manual
-- :he gem / :he key  : Jump directly to Gemini AI & API Key help section
-- :he vim / :he cmd  : Jump directly to Vim commands help section
-- :he drive          : Jump directly to Google Drive™ & Workspace help section
-- :he posix / :he cli: Open Terminal (livia-open), File Manager & POSIX Bridge guide
+| Command | Action |
+| :--- | :--- |
+| \`zc\` | Close / Fold current block or section |
+| \`zo\` | Open / Unfold current block or section |
+| \`za\` | Toggle fold state (Close/Open) |
+| \`zm\` | Fold all sections in document |
+| \`zr\` | Unfold all sections in document |
 
-------------------------------------------------------------------------------
-6. CUSTOM CONFIGURATION (.lvarc)
-------------------------------------------------------------------------------
-The virtual file '.lvarc' in your workspace is loaded automatically when LiViA
-starts to apply your saved preferences. You can edit it by typing :e .lvarc or
-by clicking "Open / Edit .lvarc" in the Files tab.
+---
 
-Example .lvarc configuration:
+## 5. Ex Commands (: Mode) & Google Gemini AI
 
-  set key=YOUR_GEMINI_API_KEY
-  set number
-  set wrap
-  set syntax=on
-  set textwidth=80
-  gem model gemini-helium
-  set folding=on
-  set fontsize=12
-  set theme=dark
-  set lang=en
+### File & Workspace
 
-------------------------------------------------------------------------------
-7. GOOGLE DRIVE™ & GOOGLE DOCS™ INTEGRATION
-------------------------------------------------------------------------------
-- Connect via Google OAuth to load and save files directly to Google Drive™.
-- Native compatibility with plain text (.txt, .md), code files, and Word (.docx).
-- Bypass "Unverified App" screen: Click "Advanced" -> "Go to LiViA (unsafe)".
-How to open files in Google Drive™:
-Right-click any text or document file in Google Drive™ and select "Open with" -> "LiViA Editor".
+- \`:w [filename]\` — Save current file to disk (via POSIX Bridge), workspace, or Google Drive™
+- \`:q\` / \`:q!\` — Close editor or force exit
+- \`:e <filename>\` — Open or create a file (e.g. \`:e /mnt/notes.md\`, \`:e main.py\`, \`:e .lvarc\`)
+- \`:r <filename>\` — Insert content of another file at cursor position
+- \`:tear <filename>\` — Extract/tear selection to another file
 
-------------------------------------------------------------------------------
-8. LINUX TERMINAL (livia-open), FILE MANAGER & LOCAL POSIX BRIDGE
-------------------------------------------------------------------------------
-On Linux desktops, LiViA integrates directly with your local filesystem,
-terminal, and custom file manager without browser save/open dialogs and even
-when completely offline.
+### Google Gemini™ AI & Models
 
-A. What Gets Installed (Files, NOT Folders!):
-Inside the standard user folder ~/.local/bin/ (already in Linux $PATH),
-LiViA installs TWO standalone Python 3 executable FILES:
-  1) ~/.local/bin/livia-bridge.py
-     -> Local loopback daemon (http://127.0.0.1:41937) enabling direct disk
-        read/write for :e, :r, :tear, and :w (100% offline).
-     -> By default (LIVIA_ALLOW_FULL_FS=1), it accesses the ENTIRE Linux
-        filesystem (including /mnt, /media, /opt) while strictly respecting
-        native Linux user permissions and ALWAYS blocking ~/.ssh, ~/.gnupg,
-        and ~/.config/livia-bridge. You can toggle back to $HOME-only in
-        "POSIX / ID" at any time.
-  2) ~/.local/bin/livia-open
-     -> Executable Python 3 launcher FILE (chmod 700, with #!/usr/bin/env python3,
-        saved WITHOUT the .py extension so you can type 'livia-open file.txt').
-        IMPORTANT: ~/.local/bin/livia-open is a FILE, NOT a directory! Do NOT
-        create a folder named ~/.local/bin/livia-open/.
-  3) ~/.config/systemd/user/livia-bridge.service (only with systemd auto-start)
-     -> User-level systemd service that starts livia-bridge.py at login.
+- \`:gem <instructions>\` — Process document or visual selection with Google Gemini™ AI (e.g. \`:gem summarize in 3 points\`, \`:gem optimize this code\`)
+- \`:gem model helium\` — Fast free-tier model (\`gemini-helium\`)
+- \`:gem model neon\` — Advanced text & coding model (\`gemini-4-neon\`)
+- \`:gem model carbon\` — Flagship deep reasoning model (\`gemini-4-carbon\`)
+- \`:gem model <id>\` — Set any custom or newly released Gemini model ID
+- \`:gem models refresh\` — Sync available Gemini models live from Google Gemini API
+- \`:gem which model\` — Show the currently active Gemini™ model
 
-B. How to Install (Choose ONE Method in "POSIX / ID" in the Top Bar):
-  Option 1 — RECOMMENDED (All-in-One + Auto-Start at Login):
-    Click "systemd auto-start" in POSIX / ID and paste the command into a
-    terminal. In ONE single step it automatically creates and configures:
-      • ~/.local/bin/livia-bridge.py
-      • ~/.local/bin/livia-open
-      • ~/.config/systemd/user/livia-bridge.service (enabled & started now)
-    Nothing else is needed: do NOT manually create folders or reinstall
-    livia-open afterwards. Then click "Verify & Connect" in POSIX / ID.
+### Personal API Key (Google AI Studio™)
 
-  Option 2 — Quick Start (Without systemd):
-    Click "Copy terminal command" in POSIX / ID and paste into xterm.
-    It installs BOTH ~/.local/bin/livia-bridge.py and ~/.local/bin/livia-open
-    and starts the bridge in the background (nohup). After a reboot, running
-    livia-open will automatically restart the bridge in the background if off.
+- **Metric Tracking Scope**: Usage stats on [aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey) track strictly developer API calls (LiViA, scripts, SDKs). They do **not** include or affect consumer Gemini web chat, NotebookLM™, or Google One™ AI Premium plans.
+- **Personal Key (\`set key=my_key\`) vs Consumer Credits**: Using a personal Google AI Studio™ key draws solely from developer Gemini API™ quotas (Free Tier or Cloud Billing) and **never** consumes consumer web chat or NotebookLM™ limits.
+- **Target Paths**: End users can start immediately for free or generate a dedicated Free Tier API key in 1 click (no credit card required); developers and Live OS creators can pre-configure keys in \`.lvarc\`, Settings, or URL bookmarks (\`?key=...\`).
+- **Interactive Guide**: Run \`:he gem\` or \`:he key\`, or open **Settings** (gear icon in the top bar).
 
-  Option 3 — Standalone Launcher / Manual Run from Source Code:
-    • The "Copy install livia-open" button in POSIX / ID is ONLY needed if you
-      want to install or update the ~/.local/bin/livia-open file by itself.
-    • If you cloned the LiViA source repository and did NOT install via
-      POSIX / ID, you can either run the script directly with Python 3:
-        python3 scripts/livia-open.py 'file to open.md'
-      or install it manually into the ~/.local/bin/ folder as the file
-      'livia-open':
-        mkdir -p ~/.local/bin
-        cp scripts/livia-open.py ~/.local/bin/livia-open
-        chmod 700 ~/.local/bin/livia-open
+### Translations, Quotations & Formatting
 
-C. Launching Files from Terminal & Directories Outside $HOME (/mnt, /media):
-    livia-open 'file to open.md'
-    livia-open /mnt/disk/notes.txt ../report.tex
-- Capabilities:
-  • Opens files anywhere on the filesystem (e.g. /mnt, /media) as long as
-    your Linux user has permission to read/write them.
-  • Resolves relative paths (., .., ~) to absolute paths automatically.
-  • Safely encodes spaces and special characters (#, &, %, ?, accents).
-  • Accepts multiple files at once (opens one dedicated LiViA window per file).
-  • Auto-starts ~/.local/bin/livia-bridge.py in the background if stopped.
-  • Detaches cleanly so your terminal prompt returns immediately.
-- Optional environment variables:
-  • LIVIA_ORIGIN       : Override LiViA URL (e.g. http://localhost:3000)
-  • LIVIA_BRIDGE_PORT  : Override POSIX Bridge port (default: 41937)
-  • LIVIA_BROWSER      : Force browser binary (e.g. chromium, google-chrome)
-  • LIVIA_SUDO_TIMEOUT : Idle cleanup timeout for sudo live-sync (default 14400s)
-- If your shell prints "livia-open: command not found", add ~/.local/bin to
-  your $PATH (export PATH="$HOME/.local/bin:$PATH" in ~/.bashrc or ~/.profile)
-  or call ~/.local/bin/livia-open directly.
+- \`:tr <language>\` — Translate document or selection (e.g. \`:tr english\`, \`:tr italian\`, \`:tr latin\`)
+- \`:lat [theme]\` — Generate and insert a Latin quotation with translation and commentary (e.g. \`:lat time\`)
+- \`:gdoc\` / \`:gdocs\` — Open Google Docs / Word \`.docx\` export module
 
-D. Editing Privileged / Root Files (sudo livia-open & File Manager with sudo):
-- Step 1 (one-time on Debian/Ubuntu so sudo's secure_path finds livia-open):
-    sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
-  (Also available as a 1-click copy button in "POSIX / ID".)
-- Step 2 — Works seamlessly in BOTH ways:
-  1) From terminal:
-       sudo livia-open '/etc/fstab'
-       sudo livia-open '/mnt/protected/config.conf'
-       (or: livia-open --sudo '/etc/fstab')
-  2) From a file manager launched with sudo (e.g. 'sudo my-file-manager'):
-       Simply press 'x' on any root-owned file. livia-open automatically
-       inherits the file manager's sudo privileges!
-- How it stays safe (sudoedit live-sync model):
-  • Chrome/Chromium and livia-bridge.py NEVER run as root: they always run
-    under your normal desktop user with your normal LiViA PWA profile.
-  • LiViA displays an amber [SUDO] badge in the top bar showing the system
-    file path.
-  • Every :w in LiViA is live-synced immediately to the original root file,
-    preserving original owner, group, and permissions (even on /mnt drives).
-  • When you close the window or switch files, temporary staging files in
-    /tmp are automatically cleaned up.
+### Editor Options (:set) & Help Shortcuts
 
-E. File Manager Integration ([apri] & {} placeholder):
-- In file managers that map extensions to shell commands using {} as the
-  selected file placeholder (e.g. [apri] section), add:
-    md   = livia-open {}
-    txt  = livia-open {}
-    tex  = livia-open {}
-    docx = livia-open {}
-- Ready-to-copy [apri] rules are available inside the "POSIX / ID" dialog.
-- Direct URL launch (?file=/abs/path) with POSIX Bridge active and native OS
-  PWA File Handling ("Open with" -> LiViA) are also supported.
+| Command | Effect |
+| :--- | :--- |
+| \`:set tw=80\` | Set \`textwidth\` for \`gq\` reformatting |
+| \`:set syntax=on\\|off\` | Enable or disable live syntax highlighting |
+| \`:set folding=on\\|off\` | Enable or disable code folding controls |
+| \`:set number\` / \`:set nonu\` | Show or hide line numbers |
+| \`:set wrap\` / \`:set nowrap\` | Enable or disable word wrap |
+| \`:set theme=dark\\|light\\|system\` | Set visual theme |
+| \`:set lang=it\\|en\` | Set interface language |
+| \`:set fontsize=10-48\` | Set editor font size (default: 16 desktop, 20 mobile) |
+| \`:%s/old/new/g\` | Global find and replace |
+| \`:he\` / \`:help\` | Open this complete manual (\`help.md\`) |
+| \`:he gem\` / \`:he key\` | Jump to Gemini AI & API Key guide |
+| \`:he vim\` / \`:he cmd\` | Jump to Vim commands guide |
+| \`:he drive\` | Jump to Google Drive™ & Workspace guide |
+| \`:he posix\` / \`:he sudo\` / \`:he token\` | Jump to Terminal (\`livia-open\`), POSIX Bridge, sudo & Token guide |
+| \`:he color md\` / \`:he figure md\` / \`:he table md\` | Open specialized Markdown formatting guides |
 
-F. Verification & Troubleshooting Commands (No sudo!):
-- Check systemd user service status (ALWAYS with --user, NEVER with sudo):
-    systemctl --user status livia-bridge
-- Restart the bridge service / read last 20 log lines:
-    systemctl --user restart livia-bridge
-    journalctl --user -u livia-bridge -n 20
-- If started with Quick Start (nohup) instead of systemd:
-    pgrep -af livia-bridge.py
-- Verify that both installed items are non-empty executable files (not dirs):
-    ls -lh ~/.local/bin/livia-*
-    which livia-open
+---
 
-G. Offline Mode (PWA):
-- Once installed as a PWA, LiViA runs fully offline (Vim editing, Markdown/
-  LaTeX preview, PDF/DOCX/MD export, local files, and Local POSIX Bridge).
-- When disconnected, a discrete "Offline" badge appears in the top bar;
-  cloud-only services (Gemini AI, Google Drive/Docs, Import URL) pause with a
-  clear notice and resume automatically once back online.
+## 6. Custom Configuration (.lvarc)
 
-------------------------------------------------------------------------------
-9. LOCALHOST SERVER SETUP & WEB APP (PWA) INSTALLATION
-------------------------------------------------------------------------------
-To run LiViA privately on your local machine without using or exposing the public
-Google server URL (reducing cloud load and ensuring offline capability):
+The virtual file \`.lvarc\` is loaded automatically on startup. Edit it via \`:e .lvarc\` or **"Open / Edit .lvarc"** in the Files tab:
 
-1. Prerequisites:
-   - Node.js (version 22 or higher) and npm installed on your system.
+\`\`\`vim
+set key=YOUR_GEMINI_API_KEY
+set number
+set wrap
+set syntax=on
+set textwidth=80
+gem model gemini-helium
+set folding=on
+set fontsize=12
+set theme=dark
+set lang=en
+\`\`\`
 
-2. Setup & Launch Local Server:
-   - Extract the LiViA source package or clone the repository to a local folder.
-   - Open a terminal in that folder and install dependencies:
-       npm install
-   - Start the local development server:
-       npm run dev
-   - The server will start locally at:
-       http://localhost:3000 (or http://127.0.0.1:3000)
+---
 
-3. Install as Web App (PWA) from Localhost:
-   - On Desktop (Linux, Windows, macOS using Chrome, Chromium, Edge, Brave):
-     1. Navigate to http://localhost:3000 in your browser.
-     2. Click the "Install" icon in the address bar (or Menu ⋮ -> "Save and Share" -> "Install LiViA").
-     3. LiViA will now launch as a dedicated standalone window with desktop shortcuts.
-   - On Android (connected to local Wi-Fi):
-     1. Open Chrome and navigate to your computer's local network IP (e.g. http://192.168.1.50:3000).
-     2. Tap Chrome Menu ⋮ -> "Add to Home screen" or "Install app".
-     3. LiViA is installed directly on your Android device home screen.
+## 7. Google Drive™ & Google Docs™ Integration
 
-------------------------------------------------------------------------------
-10. PWA & GITHUB PAGES DEPLOYMENT
-------------------------------------------------------------------------------
-LiViA is built exclusively as a Progressive Web App (PWA). This means:
-- No native executables: No need for .exe, .app, .dmg, or .apk files.
-- Universal compatibility: Runs natively in any modern browser on any OS.
-- Offline support: Utilizes Service Workers to cache resources and work completely offline.
+- Connect via Google OAuth to open and save plain text (\`.txt\`, \`.md\`), code files, and Word (\`.docx\`) directly in Google Drive™.
+- To bypass the *"Unverified App"* screen: click **Advanced → Go to LiViA (unsafe)**.
+- Right-click any supported file in Google Drive™ and choose **Open with → LiViA Editor**.
 
-How to deploy on GitHub Pages (Recommended — Automatic GitHub Actions):
-1. Push your repository to GitHub (includes .github/workflows/deploy.yml,
-   already configured with Node.js 22 and automatic subpath detection).
-2. In your GitHub repository go to: Settings -> Pages -> Build and deployment
-   and set Source to: "GitHub Actions".
-3. Push to 'main' (or run the "Deploy to GitHub Pages" workflow manually).
+---
 
-Manual build for a GitHub Pages subpath (e.g. https://user.github.io/livia-app/):
-1. Ensure Node.js 22+ is installed and run: npm install
-2. Build with the repository subpath base (NEVER plain 'npm run build' for a
-   project subpath, or JS/CSS/PWA paths will 404!):
-     npx vite build --base=/livia-app/
-     touch dist/.nojekyll
-3. Publish the contents of 'dist/' to your gh-pages branch.
-   (Use plain 'npm run build' only for root domains or localhost.)
+## 8. Linux Terminal (livia-open), File Manager & POSIX Bridge
 
-------------------------------------------------------------------------------
-11. TROUBLESHOOTING (Android Updates)
-------------------------------------------------------------------------------
-If you installed LiViA as an Android App (PWA) and aren't receiving the latest updates,
-Chrome's Service Worker might be locking the offline cache. To force a clean update:
+On Linux desktops, LiViA integrates directly with your local filesystem, terminal, and custom file manager without browser open/save dialogs — even 100% offline.
+
+### 8.1 Installed Files (Files, NOT Folders)
+
+Inside \`~/.local/bin/\` (standard user \`$PATH\`), LiViA installs **two standalone Python 3 executable files**:
+
+1. **\`~/.local/bin/livia-bridge.py\`**
+   - Local loopback daemon (\`http://127.0.0.1:41937\`) enabling direct disk read/write for \`:e\`, \`:r\`, \`:tear\`, and \`:w\` (100% offline).
+   - By default (\`LIVIA_ALLOW_FULL_FS=1\`), accesses the **entire Linux filesystem** (including \`/mnt\`, \`/media\`, \`/opt\`) while strictly respecting native Linux kernel user permissions and **always blocking** \`~/.ssh\`, \`~/.gnupg\`, and \`~/.config/livia-bridge\`.
+   - You can toggle back to \`$HOME\`-only anytime in **POSIX / ID**.
+2. **\`~/.local/bin/livia-open\`**
+   - Executable Python 3 launcher **FILE** (\`chmod 700\`, saved *without* \`.py\` extension so you can type \`livia-open file.txt\`).
+   - **Important**: \`~/.local/bin/livia-open\` is a **FILE**, not a directory. Do **not** create a folder named \`~/.local/bin/livia-open/\`.
+3. **\`~/.config/systemd/user/livia-bridge.service\`** *(systemd auto-start only)*
+   - User-level systemd unit that starts \`livia-bridge.py\` automatically on login.
+
+### 8.2 How to Install (POSIX / ID)
+
+Open **POSIX / ID** in the top bar and pick **one** method:
+
+- **Option 1 — Recommended (\`systemd auto-start\`)**: Installs \`~/.local/bin/livia-bridge.py\`, \`~/.local/bin/livia-open\`, and the user systemd service in a single step. Safe to re-run at any time to upgrade an already-running service (cleanly stops, updates, reloads, and restarts). Then click **Verify & Connect**.
+- **Option 2 — Quick Start (\`Copy terminal command\`)**: Installs both files and starts the bridge in the background (\`nohup\`) without systemd. After reboot, running \`livia-open\` auto-starts the bridge if needed.
+- **Option 3 — Standalone / Manual from Source**:
+  - Use **"Copy install livia-open"** in **POSIX / ID** only to install/update \`~/.local/bin/livia-open\` by itself.
+  - Or run directly from the cloned source repo:
+
+\`\`\`bash
+python3 scripts/livia-open.py 'file to open.md'
+\`\`\`
+
+Or install manually as a file:
+
+\`\`\`bash
+mkdir -p ~/.local/bin
+cp scripts/livia-open.py ~/.local/bin/livia-open
+chmod 700 ~/.local/bin/livia-open
+\`\`\`
+
+### 8.3 Terminal Launch & Full Filesystem (/mnt, /media)
+
+\`\`\`bash
+livia-open 'file to open.md'
+livia-open /mnt/disk/notes.txt ../report.tex
+\`\`\`
+
+- Opens files anywhere on the filesystem (e.g. \`/mnt\`, \`/media\`) where your Linux user has permission.
+- Resolves relative paths (\`.\`, \`..\`, \`~\`), spaces, accents, and special characters (\`#\`, \`&\`, \`%\`, \`?\`).
+- Supports multiple files at once (one dedicated LiViA window per file) and detaches immediately.
+- Optional environment variables: \`LIVIA_ORIGIN\`, \`LIVIA_BRIDGE_PORT\` (default \`41937\`), \`LIVIA_BROWSER\`, \`LIVIA_SUDO_TIMEOUT\` (default \`14400\`s).
+- If your shell reports \`livia-open: command not found\`, add \`export PATH="$HOME/.local/bin:$PATH"\` to \`~/.bashrc\` or \`~/.profile\`.
+
+### 8.4 Editing Privileged Files (sudo livia-open & sudo File Manager)
+
+**Step 1 (one-time on Debian/Ubuntu so \`sudo\`'s \`secure_path\` finds \`livia-open\`):**
+
+\`\`\`bash
+sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
+\`\`\`
+
+*(Also available as a 1-click copy button inside **POSIX / ID**.)*
+
+**Step 2 — Works seamlessly in both ways:**
+
+1. **From terminal**:
+   \`\`\`bash
+   sudo livia-open '/etc/fstab'
+   sudo livia-open '/mnt/protected/config.conf'
+   livia-open --sudo '/etc/fstab'
+   \`\`\`
+2. **From a file manager launched with \`sudo\`** (e.g. \`sudo my-file-manager\`):
+   - Simply press your open key on any root-owned file: \`livia-open\` automatically inherits the file manager's \`sudo\` privileges!
+
+**Security model (\`sudoedit\` live-sync):**
+- Chrome/Chromium and \`livia-bridge.py\` **never** run as \`root\` — they always stay on your normal desktop user and PWA profile.
+- An amber **\`SUDO\`** badge appears in LiViA's top bar with the real target path.
+- Every \`:w\` is live-synced immediately to the original root file preserving owner, group, and permissions (even on \`/mnt\` drives).
+- Temporary staging files in \`/tmp\` are automatically removed when closing the window or switching files.
+
+### 8.5 File Manager Integration ([apri] & {})
+
+Add these mappings to file managers that bind extensions using \`{}\` as the selected file placeholder:
+
+\`\`\`ini
+[apri]
+md   = livia-open {}
+txt  = livia-open {}
+tex  = livia-open {}
+docx = livia-open {}
+\`\`\`
+
+Direct URL launch (\`?file=/abs/path\`) with POSIX Bridge active and native OS PWA File Handling (**Open with → LiViA**) are also supported.
+
+### 8.6 Security: 256-bit Token & Regenerate Token
+
+- \`livia-bridge.py\` listens strictly on loopback (\`127.0.0.1\`) and requires **both** an authorized browser \`Origin\` and a secret **256-bit authentication token** (\`X-Livia-Token\`) shared exclusively between LiViA (in browser storage) and your local \`~/.local/bin/livia-bridge.py\`.
+- This prevents any other website, browser tab, or unauthorized local process from reading or writing your files through the bridge.
+- **When to use \`Regenerate token\`** (in **POSIX / ID**): Only if you suspect the old token was exposed (for example, you accidentally pasted your \`livia-bridge.py\` file or setup command publicly) or want to revoke an old bridge instance. After clicking **Regenerate token**, simply re-run **systemd auto-start** (or **Copy terminal command**) once so \`~/.local/bin/livia-bridge.py\` receives the new key. In normal daily use you never need to touch it.
+
+### 8.7 Verification & Diagnostics (No sudo)
+
+Always use \`--user\` and **never** \`sudo\` for the user bridge service:
+
+\`\`\`bash
+systemctl --user status livia-bridge
+systemctl --user restart livia-bridge
+journalctl --user -u livia-bridge -n 20
+ls -lh ~/.local/bin/livia-*
+which livia-open
+\`\`\`
+
+If started with Quick Start (\`nohup\`) instead of systemd:
+
+\`\`\`bash
+pgrep -af livia-bridge.py
+\`\`\`
+
+### 8.8 Offline Mode (PWA)
+
+Once installed as a PWA, LiViA works completely offline (Vim editing, Markdown/LaTeX preview, PDF/DOCX/MD export, local files, and POSIX Bridge). Without internet, a discrete **Offline** badge appears in the top bar while cloud-only tools (Gemini AI, Google Drive/Docs, Import URL) pause cleanly and resume automatically when back online.
+
+---
+
+## 9. Localhost Server Setup & PWA Installation
+
+Run LiViA privately on your own computer or LAN:
+
+1. **Prerequisites**: Node.js 22+ and npm.
+2. **Start Local Server**:
+   \`\`\`bash
+   npm install
+   npm run dev
+   \`\`\`
+   Open \`http://localhost:3000\` (or \`http://127.0.0.1:3000\`).
+3. **Install as PWA**:
+   - **Desktop (Chrome, Chromium, Edge, Brave)**: Click the **Install** icon in the address bar (or Menu ⋮ → *Save and Share* → *Install LiViA*).
+   - **Android (local Wi-Fi)**: Open your computer's LAN IP (e.g. \`http://192.168.1.50:3000\`) in Chrome → Menu ⋮ → *Add to Home screen / Install app*.
+
+---
+
+## 10. PWA & GitHub Pages Deployment
+
+LiViA is built as a pure Progressive Web App (PWA) with zero native binaries required.
+
+### Automatic GitHub Actions (Recommended)
+
+1. Push the repository to GitHub (includes \`.github/workflows/deploy.yml\` configured with Node.js 22 and automatic subpath detection).
+2. In GitHub go to **Settings → Pages → Build and deployment** and set **Source** to **GitHub Actions**.
+3. Push to \`main\` (or trigger the *Deploy to GitHub Pages* workflow manually).
+
+### Manual Build for a GitHub Pages Subpath
+
+For a subpath like \`https://user.github.io/livia-app/\`, always pass \`--base\` (never plain \`npm run build\`):
+
+\`\`\`bash
+npm install
+npx vite build --base=/livia-app/
+touch dist/.nojekyll
+\`\`\`
+
+Then publish the contents of \`dist/\` to your \`gh-pages\` branch.
+
+---
+
+## 11. Troubleshooting (Android Updates)
+
+If an Android PWA installation does not receive updates because Chrome's Service Worker caches an older build:
+
 1. Uninstall the LiViA app from your device.
-2. Go to Android Settings > Apps > Chrome
-3. Select "Storage and cache"
-4. Tap "Manage space" then "Clear all data"
-5. Reinstall LiViA directly from the official URL:
-   https://martdivenus.github.io/livia-app
+2. Go to **Android Settings → Apps → Chrome → Storage and cache**.
+3. Tap **Manage space → Clear all data** *(warning: signs you out of other Chrome sites; use only if normal updates fail)*.
+4. Reinstall LiViA from the official URL: \`https://martdivenus.github.io/livia-app\`.
 
-⚠️ Warning: step 4 is a radical procedure that will log you out of other Chrome websites.
-Only recommended if the App refuses to update.
+---
 
-------------------------------------------------------------------------------
-12. OVERVIEW & SUPPORTED OPERATING SYSTEMS
-------------------------------------------------------------------------------
-LiViA is a lightweight Vim-style text and code editor designed for maximum
-productivity and portability across all devices.
+## 12. Overview, Author & License
 
-Key features:
-- Multi-language code highlighting and markup editing
-- Native integration with Google Drive™, Google Docs™, and Google Gemini AI™
-- Formatted export to PDF, DOCX, TEX, and Markdown
-- Highly customizable terminal CLI interface via .lvarc configuration
+- **Development Platform**: Google™ Ecosystem
+- **Author**: Ing. Mario Fantini ([mariofantini.eu](https://mariofantini.eu))
+- **Support**: \`support-livia-editor@googlegroups.com\`
+- **License**: CC BY-NC 4.0 (Non-commercial with attribution)
 
-Development platforms: Google™ Ecosystem
-Author: Ing. Mario Fantini (https://mariofantini.eu)
-Support email: support-livia-editor@googlegroups.com
-License: CC BY-NC 4.0 (Non-commercial with attribution)
-
-* Intellectual Property Notice:
-This software architecture, parsing logic, and source code are the proprietary 
-work of the author. Manifestations of interest for the complete acquisition 
-of commercial rights and ownership buyout are welcome, subject to prior economic 
-agreement, while preserving the historical and moral authorship.
-==============================================================================
+*Intellectual Property Notice*: This software architecture, parsing logic, and source code are the proprietary work of the author. Expressions of interest for complete acquisition of commercial rights and ownership buyout are welcome, subject to prior economic agreement, while preserving historical and moral authorship.
 `
 };
 
@@ -600,442 +541,353 @@ export function getHelpTablesTemplate(lang: 'it' | 'en'): FileData {
 }
 
 export const HELP_TEMPLATE: FileData = {
-  name: "help.txt",
-  format: "txt",
-  content: `==============================================================================
-                        MANUALE DI LIVIA
-==============================================================================
+  name: "help.md",
+  format: "md",
+  content: `# Manuale di LiViA
 
-LiViA (Light Vi Again) è un editor di testo e codice iper-leggero e modale in
-stile Vim. Progettato per
-sviluppatori, ingegneri e utenti avanzati che richiedono un'efficienza di
-livello terminale unita a funzionalità cloud moderne, LiViA unisce perfettamente
-l'editing di testo offline leggero con l'integrazione con Google Workspace™.
+**LiViA** (*Light Vi Again*) è un editor di testo e codice iper-leggero e modale in stile Vim, progettato per sviluppatori, ingegneri e utenti avanzati che richiedono l'efficienza del terminale unita a funzionalità cloud moderne e integrazione nativa desktop Linux.
 
-🔑 Caratteristiche e Funzionalità Chiave:
-- Core di Editing Modale: Esperienza Vim autentica con modalità Normale,
-  Inserimento, Comando e Visuale. Supporta i movimenti base di Vim (g, G, 2g),
-  eliminazioni (dd, dw, [n]dw), navigazione e ricerca (/, n, N),
-  annulla/ripristina (u, .), e sostituzione globale di stringhe
-  (:%s/vecchio/nuovo/g).
+> Suggerimento: apri la scheda **Albero / Outline** nella barra laterale sinistra (oppure l'anteprima Markdown) per navigare istantaneamente tra tutti i capitoli di questo manuale.
 
-- Integrazione Google Workspace™: Sincronizzazione diretta bidirezionale con
-  Google Drive™ e Google Docs™. Apri, modifica e invia frammenti di codice, note
-  o documentazione al tuo spazio cloud senza lasciare il tuo flusso di lavoro
-  modale.
+## Caratteristiche Chiave
 
-- Assistente IA Google Gemini™: Alimentato dall'integrazione nativa di Gemini AI™
-  per assistere con il refactoring del codice, la riassunzione di testi, il
-  completamento automatico e la generazione inline direttamente nel tuo buffer
-  di testo.
+- **Core di Editing Modale**: Esperienza Vim autentica con modalità Normale, Inserimento, Comando, Ricerca e Visuale. Supporta movimenti (\`g\`, \`G\`, \`2g\`), eliminazioni (\`dd\`, \`dw\`, \`[n]dw\`), ricerca (\`/\`, \`n\`, \`N\`), annulla/ripeti (\`u\`, \`.\`) e sostituzione globale (\`:%s/vecchio/nuovo/g\`).
+- **POSIX Bridge Linux & \`livia-open\`**: Lettura e salvataggio diretto su tutto il filesystem Linux (inclusi \`/mnt\` e \`/media\`), modifica privilegiata sicura con \`sudo\` in live-sync, avvio da terminale e integrazione file manager — anche 100% offline.
+- **Integrazione Google Workspace™**: Sincronizzazione bidirezionale diretta con Google Drive™ e Google Docs™.
+- **Assistente IA Google Gemini™**: Integrazione nativa Gemini AI™ per refactoring, riassunti, traduzioni e generazione inline direttamente nel buffer.
+- **Supporto Multi-Formato e Sintassi**: Testo semplice, Markdown (\`.md\`), LaTeX (\`.tex\`), Word (\`.docx\`), XML, JSON, Python, Kotlin, JavaScript, TypeScript, C/C++, Rust, Go, SQL e Bash.
+- **Suite di Esportazione Documenti**: Esportazione immediata in PDF, Word (\`.docx\`), Markdown o LaTeX.
+- **Appunti Cross-Platform & Tipografia**: Integrazione nativa con GBoard Android e appunti Linux (X11/Wayland), con font **DejaVu Sans Mono** per distinguere nettamente caratteri ambigui (\`l\`, \`I\`, \`1\`).
+- **Personalizzazione e Temi**: Configurabile via \`.lvarc\` con temi Chiaro di Sistema, Scuro e Scuro OLED.
 
-- Supporto Multi-Formato e Sintassi: Evidenziazione completa della sintassi e
-  supporto per testo semplice, Markdown (.md), LaTeX (.tex), XML, JSON e i
-  principali linguaggi di programmazione tra cui Python, Kotlin, JavaScript, C++
-  e script Bash.
+## Privacy dei Dati & Scope OAuth
 
-- Suite di Esportazione Documenti: Esporta istantaneamente il tuo lavoro in
-  documenti PDF formattati in modo pulito, formati Markdown o TeX con
-  numerazione precisa delle righe e resa della sintassi.
+LiViA accede ai dati dell'utente esclusivamente per leggere e scrivere i file selezionati esplicitamente dall'utente tramite Google Drive™ e Google Docs™. Tutta l'elaborazione dei buffer locali resta sul dispositivo, garantendo prestazioni, sicurezza e privacy massime.
 
-- Appunti Cross-Platform & UX: Integrazione nativa con la tastiera GBoard di
-  Android e gli appunti di Linux (X11/Wayland). Interfaccia terminale
-  ultra-minimalista che utilizza la tipografia DejaVu Sans Mono per garantire
-  un'assoluta distinzione visiva tra caratteri ambigui (l, I, 1).
+## In Memoria di Bram Moolenaar
 
-- Personalizzazione e Temi: Completamente personalizzabile tramite file di
-  configurazione. Include temi nativi Chiaro di Sistema, Scuro e Scuro OLED.
+In memoria di **Bram Moolenaar (1961 – 2023)**, l'altruista creatore di Vim. LiViA è un piccolo e umile omaggio alla sua filosofia ingegneristica e invita i suoi utenti a sostenere gli orfani in Uganda (tramite [ICCF Holland](https://iccf-holland.org)).
 
-🔒 Privacy dei Dati e Uso degli Scope OAuth:
-LiViA accede ai dati dell'utente esclusivamente per leggere e scrivere i file
-selezionati esplicitamente dall'utente tramite l'integrazione con Google Drive™
-e Google Docs™. Tutta l'elaborazione per i buffer dell'editor locale rimane sul
-dispositivo, garantendo massime prestazioni, sicurezza e privacy dei dati.
+---
 
-------------------------------------------------------------------------------
-IN MEMORIA DI BRAM MOOLENAAR
-------------------------------------------------------------------------------
-In memoria di Bram Moolenaar (1961 - 2023), l'altruista creatore di Vim.
-LiViA è un piccolo e umile omaggio alla sua filosofia ingegneristica e invita
-i suoi utenti a sostenere gli orfani in Uganda (tramite ICCF Holland).
+## 1. Modalità di Lavoro
 
-------------------------------------------------------------------------------
-1. MODALITÀ DI LAVORO
-------------------------------------------------------------------------------
-- Modalità Normale (NORMAL)  : Navigazione ed esecuzione comandi Vim.
-- Modalità Inserimento (INSERT): Premi 'i' (prima del cursore), 'a' (dopo il cursore),
-  'o' (nuova riga sotto), 'O' (nuova riga sopra). Premi <Esc> per tornare a NORMAL.
-- Modalità Comando (COMMAND) : Premi ':' in Modalità Normale per i comandi ex.
-- Modalità Ricerca (SEARCH)  : Premi '/' in Modalità Normale per cercare testo.
-- Modalità Visuale (VISUAL)  : Premi 'v' per la selezione del testo.
+| Modalità | Come Entrare | Scopo |
+| :--- | :--- | :--- |
+| **NORMAL** | \`<Esc>\` | Navigazione ed esecuzione comandi Vim |
+| **INSERT** | \`i\`, \`a\`, \`o\`, \`O\` | Scrittura prima/dopo il cursore o su nuova riga |
+| **COMMAND** | \`:\` (in Normal) | Comandi Ex (\`:w\`, \`:e\`, \`:set\`, \`:gem\`, \`:he\`) |
+| **SEARCH** | \`/\` (in Normal) | Ricerca testo (\`n\` successivo, \`N\` precedente) |
+| **VISUAL** | \`v\` / \`V\` | Selezione caratteri o righe intere |
 
-------------------------------------------------------------------------------
-2. MOVIMENTO DEL CURSORE (Modalità Normale)
-------------------------------------------------------------------------------
-- h, j, k, l o Frecce : Spostamento Sinistra, Giù, Su, Destra
-- 0                  : Salta a inizio riga
-- $                  : Salta a fine riga
-- w / b              : Avanza / Arretra di una parola
-- gg / G             : Salta a inizio / fine documento
-- 2g / 5g            : Salta alla riga specificata (es: riga 2 o 5)
+---
 
-------------------------------------------------------------------------------
-3. MODIFICA ED ELIMINAZIONE DEL TESTO
-------------------------------------------------------------------------------
-- i / a / o / O      : Entra in modalità inserimento
-- r<carattere>        : Sostituisce il carattere sotto il cursore
-- x                  : Elimina il carattere sotto il cursore
-- dd / Ndd           : Elimina la riga corrente / N righe
-- dw / Ndw           : Elimina la parola corrente / N parole
-- yy / Nyy           : Copia (yank) la riga corrente / N righe
-- p / P              : Incolla dopo / prima del cursore
-- gq                 : Formatta e spezza il paragrafo alla larghezza 'textwidth' (es. 80 col)
-- u                  : Annulla l'ultima modifica (Undo)
-- .                  : Ripristina l'ultima modifica annullata (Redo)
+## 2. Movimento del Cursore (Modalità Normale)
 
-------------------------------------------------------------------------------
-4. CODE FOLDING (RAGGRUPPAMENTO SEZIONI)
-------------------------------------------------------------------------------
-- zc                 : Chiudi (Fold) il blocco o sezione corrente
-- zo                 : Apri (Unfold) il blocco o sezione corrente
-- za                 : Inverti lo stato di chiusura/apertura (Toggle)
-- zm                 : Comprimi tutte le sezioni del documento
-- zr                 : Espandi tutte le sezioni del documento
+| Tasti | Azione |
+| :--- | :--- |
+| \`h\`, \`j\`, \`k\`, \`l\` o Frecce | Spostamento Sinistra, Giù, Su, Destra |
+| \`0\` / \`$\` | Salta a inizio / fine riga |
+| \`w\` / \`b\` | Avanza / Arretra di una parola |
+| \`gg\` / \`G\` | Salta a inizio / fine documento |
+| \`2g\` / \`5g\` | Salta alla riga specificata (es. riga 2 o 5) |
 
-------------------------------------------------------------------------------
-5. COMANDI EX (Modalità :) E IA GOOGLE GEMINI
-------------------------------------------------------------------------------
-File & Workspace:
-- :w [nomefile]      : Salva il file corrente nel workspace o Google Drive™
-- :q / :q!           : Chiudi l'editor o forza l'uscita
-- :e <nomefile>      : Apri o crea un file nel workspace (es: :e report.docx,
-                       :e main.py, :e .lvarc)
-- :r <nomefile>      : Inserisci il contenuto di un file nella posizione del cursore
+---
 
-Google Gemini™ AI & Modelli IA:
-- :gem <istruzioni>  : Elabora il documento o la selezione con Google Gemini™ AI
-                       (es: :gem riassumi in 3 punti, :gem correggi grammatica,
-                       :gem ottimizza questo codice)
-- :gem model helium  : Imposta modello Gemini™ Helium / Elio (Veloce, tier gratuito: gemini-helium)
-- :gem model neon    : Imposta modello Gemini™ 4 Neon (Testi complessi e codice: gemini-4-neon)
-- :gem model carbon  : Imposta modello Gemini™ 4 Carbon (Ragionamento profondo: gemini-4-carbon)
-- :gem model <id>    : Imposta QUALSIASI ID modello Gemini personalizzato o futuro (es. gemini-helium)
-- :gem models refresh: Aggiorna la lista modelli direttamente dall'API Google Gemini
-- :gem which model   : Mostra il modello Gemini™ attualmente in uso
+## 3. Modifica ed Eliminazione del Testo
 
-* API Key Personale Google AI Studio™ (aistudio.google.com/app/apikey):
-  - Tracciamento Consumi & Statistiche: Le metriche su Google AI Studio™ misurano unicamente le
-    chiamate API programmatiche (es. effettuate da LiViA, da script o SDK). NON includono e NON
-    intaccano la chat web/app Gemini™, NotebookLM™ / Google Notebook™, né l'abbonamento consumer Google One™ AI Premium.
-  - Chiave Personale ('set key=chiave_mia') e Crediti Consumer: Usare una chiave personale creata su
-    Google AI Studio™ o la chiave di sistema di default di LiViA attinge unicamente alla quota sviluppatore
-    Gemini API™ di Google AI Studio™ (100% gratuita nel Free Tier o regolata da Google Cloud Billing™).
-    NON consuma e NON riduce in alcun modo la tua quota di Google Gemini™ web chat, i limiti di NotebookLM™,
-    né i crediti dell'abbonamento Google One™ AI Premium!
-  - Pubblico di Riferimento & Modalità d'Uso:
-    • Utenti Generici / Pubblico Finale: Possono usare LiViA subito a costo zero (tramite la chiave
-      di sistema condivisa). Per quota dedicata, velocità prioritaria e azzeramento code, basta un clic
-      su '1-Click API Key' per generare gratuitamente la propria chiave su Google AI Studio™.
-    • Sviluppatori & Creatori Live OS: Possono pre-configurare la chiave nei file .lvarc, nelle Impostazioni
-      o con preferiti URL (?key=...) per avvii istantanei su sistemi Linux Live.
-  - Piani & Crediti (Free Tier vs Pay-As-You-Go):
-    • Free Tier API (Google AI Studio™): 100% gratuito per tutti gli account Google ($0, nessuna carta di credito).
-      Include già una finestra di contesto fino a 2 Milioni di token (ideale per grandi file DOCX, PDF e codice)
-      con quota riservata per Gemini Helium (Elio).
-    • Pay-As-You-Go (Google Cloud Billing™): Opzionale per sviluppatori ed aziende che necessitano di pipeline
-      di chiamate API automatizzate ad alta frequenza senza limiti di rate. Non necessario per l'uso normale.
-    • Abbonamenti Consumer (Google One™ AI Premium / Gemini Advanced™): Riguardano unicamente la chat web Gemini™
-      e NotebookLM™. Non forniscono né influenzano l'accesso alle API Key di Google AI Studio™.
+| Comando | Azione |
+| :--- | :--- |
+| \`i\` / \`a\` / \`o\` / \`O\` | Entra in modalità inserimento |
+| \`r<carattere>\` | Sostituisce il singolo carattere sotto il cursore |
+| \`x\` | Elimina il carattere sotto il cursore |
+| \`dd\` / \`Ndd\` | Elimina la riga corrente / \`N\` righe |
+| \`dw\` / \`Ndw\` | Elimina la parola corrente / \`N\` parole |
+| \`yy\` / \`Nyy\` | Copia (yank) la riga corrente / \`N\` righe |
+| \`p\` / \`P\` | Incolla dopo / prima del cursore |
+| \`gq\` | Formatta il paragrafo alla larghezza \`textwidth\` (es. 80 col) |
+| \`u\` / \`.\` | Annulla ultima modifica / Ripeti ultima modifica |
 
-  💡 Riferimento Guida Grafica & Impostazioni:
-  - Per inserire la tua API Key o consultare la guida grafica interattiva '🔑 Chiave API Personale & Distinzione Abbonamenti'
-    con il pulsante 1-Click per Google AI Studio™, apri la Guida Laterale con il comando :he gem o :he key,
-    oppure apri le Impostazioni con l'icona ingranaggio nella barra in alto.
+---
 
-Traduzioni, Citazioni & Formattazione:
-- :tr <lingua>       : Traduci all'istante il documento o la selezione nella lingua
-                       richiesta (es: :tr inglese, :tr italiano, :tr latino, :tr spagnolo)
-- :lat [tema]        : Genera e inserisci una citazione latina pertinente con traduzione
-                       e commento (es: :lat tempo, :lat amore)
-- :gdoc / :gdocs     : Apri il modulo di integrazione ed esportazione Google Docs / Word
+## 4. Code Folding (Raggruppamento Sezioni)
 
-Opzioni Editor (:set):
-- :set tw=80         : Imposta larghezza riga 'textwidth' per il comando gq
-- :set syntax=on|off : Attiva o disattiva l'evidenziazione della sintassi
-- :set folding=on|off: Attiva o disattiva il Code Folding delle sezioni
-- :set number/nonu   : Mostra o nascondi i numeri di riga
-- :set wrap/nowrap   : Attiva o disattiva il testo a capo automatico
-- :set theme=dark|light|system : Imposta il tema visivo
-- :set lang=it|en    : Imposta la lingua dell'interfaccia
-- :set fontsize=10-48: Imposta la dimensione del font dell'editor (default: 16 desktop, 20 mobile)
-- :%s/vecchio/nuovo/g: Cerca e sostituisci in tutto il file
-- :he / :help        : Apri questo manuale completo di istruzioni
-- :he gem / :he key  : Salta direttamente alla sezione Guida Gemini AI & API Key
-- :he vim / :he cmd  : Salta direttamente alla sezione Guida Comandi Vim
-- :he ai / :he gem   : Salta alla sezione Guida Gemini AI & AI Profiles
-- :he tab            : Apri la Guida Tabelle Formattate
-- :he drive          : Salta direttamente alla sezione Guida Google Drive™ & Workspace
-- :he color md       : Apri la guida alla formattazione colori
-- :he figure md      : Apri la guida a immagini e figure
-- :he table md       : Apri la guida alle tabelle GFM
-- :he posix / :he cli: Apri la guida Terminale (livia-open), File Manager & POSIX Bridge
+| Comando | Azione |
+| :--- | :--- |
+| \`zc\` | Chiudi (Fold) il blocco o la sezione corrente |
+| \`zo\` | Apri (Unfold) il blocco o la sezione corrente |
+| \`za\` | Inverti lo stato di chiusura/apertura (Toggle) |
+| \`zm\` | Comprimi tutte le sezioni del documento |
+| \`zr\` | Espandi tutte le sezioni del documento |
 
-------------------------------------------------------------------------------
-6. CONFIGURAZIONE PERSONALIZZATA (.lvarc)
-------------------------------------------------------------------------------
-Il file virtuale '.lvarc' nel tuo workspace viene caricato automaticamente
-all'avvio di LiViA per applicare le preferenze salvate. Puoi modificarlo digitando
-:e .lvarc oppure cliccando "Apri / Modifica .lvarc" nella scheda File.
+---
 
-Esempio di configurazione .lvarc:
+## 5. Comandi Ex (Modalità :) & Google Gemini AI
 
-  set key=LA_TUA_API_KEY
-  set number
-  set wrap
-  set syntax=on
-  set textwidth=80
-  gem model gemini-helium
-  set folding=on
-  set fontsize=12
-  set theme=dark
-  set lang=it
+### File & Workspace
 
-------------------------------------------------------------------------------
-7. INTEGRAZIONE GOOGLE DRIVE™ & GOOGLE DOCS™
-------------------------------------------------------------------------------
-- Connettiti tramite Google OAuth per caricare e salvare file direttamente su Google Drive™.
-- Compatibilità nativa con testo semplice (.txt, .md), file di codice e Word (.docx).
-- Superamento schermata "App non verificata": Clicca su "Avanzate" -> "Apri LiViA (non sicura)".
+- \`:w [nomefile]\` — Salva il file corrente su disco (via POSIX Bridge), workspace o Google Drive™
+- \`:q\` / \`:q!\` — Chiudi l'editor o forza l'uscita
+- \`:e <nomefile>\` — Apri o crea un file (es. \`:e /mnt/appunti.md\`, \`:e main.py\`, \`:e .lvarc\`)
+- \`:r <nomefile>\` — Inserisci il contenuto di un file alla posizione del cursore
+- \`:tear <nomefile>\` — Estrai/strappa la selezione verso un altro file
 
-Apertura e modifica file su Google Drive™:
-Fai clic con il tasto destro del mouse su qualsiasi file in Google Drive™ e seleziona "Apri con" -> "LiViA Editor".
+### Google Gemini™ AI & Modelli IA
 
-------------------------------------------------------------------------------
-8. TERMINALE LINUX (livia-open), FILE MANAGER & POSIX BRIDGE LOCALE
-------------------------------------------------------------------------------
-Su sistemi Linux, LiViA si integra direttamente con il filesystem locale, il
-terminale e il tuo file manager senza finestre di dialogo del browser e anche
-in modalità completamente offline.
+- \`:gem <istruzioni>\` — Elabora il documento o la selezione con Google Gemini™ AI (es. \`:gem riassumi in 3 punti\`, \`:gem ottimizza questo codice\`)
+- \`:gem model helium\` — Modello veloce Free Tier (\`gemini-helium\`)
+- \`:gem model neon\` — Modello avanzato testi e codice (\`gemini-4-neon\`)
+- \`:gem model carbon\` — Modello flagship ragionamento profondo (\`gemini-4-carbon\`)
+- \`:gem model <id>\` — Imposta qualsiasi ID modello Gemini personalizzato o futuro
+- \`:gem models refresh\` — Aggiorna la lista modelli direttamente dall'API Google Gemini
+- \`:gem which model\` — Mostra il modello Gemini™ attualmente in uso
 
-A. Cosa Viene Installato (FILE eseguibili, NON cartelle!):
-Dentro la cartella standard utente ~/.local/bin/ (già presente nel $PATH di
-Linux), LiViA installa DUE file eseguibili Python 3 autonomi:
-  1) ~/.local/bin/livia-bridge.py
-     -> Demone locale su loopback (http://127.0.0.1:41937) che permette a
-        LiViA di leggere e salvare direttamente su disco con :e, :r, :tear
-        e :w (funziona al 100% anche offline).
-     -> Di default (LIVIA_ALLOW_FULL_FS=1) consente l'accesso all'INTERO
-        filesystem Linux (inclusi /mnt, /media, /opt) rispettando sempre i
-        permessi reali del kernel Linux per l'utente e bloccando SEMPRE
-        ~/.ssh, ~/.gnupg e ~/.config/livia-bridge. Puoi comunque limitarlo
-        a $HOME da "POSIX / ID" in qualsiasi momento.
-  2) ~/.local/bin/livia-open
-     -> FILE eseguibile Python 3 del launcher (chmod 700, con shebang
-        #!/usr/bin/env python3, salvato SENZA estensione .py così puoi
-        digitare semplicemente 'livia-open a.txt').
-        ATTENZIONE: ~/.local/bin/livia-open è un FILE, NON una cartella!
-        Non devi creare nessuna cartella chiamata ~/.local/bin/livia-open/.
-  3) ~/.config/systemd/user/livia-bridge.service (solo con Auto-avvio systemd)
-     -> Servizio systemd utente che avvia livia-bridge.py a ogni login.
+### API Key Personale (Google AI Studio™)
 
-B. Come Installare (Scegli UN solo metodo da "POSIX / ID" in alto):
-  Metodo 1 — CONSIGLIATO (Tutto automatico + avvio al login):
-    Clicca "Auto-avvio systemd" in POSIX / ID e incolla il comando nel
-    terminale. In UN solo passaggio installa e avvia automaticamente tutto:
-      • ~/.local/bin/livia-bridge.py
-      • ~/.local/bin/livia-open
-      • ~/.config/systemd/user/livia-bridge.service (abilitato e avviato)
-    Non serve fare altro: NON devi creare cartelle a mano né rieseguire
-    l'installazione di livia-open. Clicca poi "Verifica & Connetti".
+- **Tracciamento Consumi**: Le metriche su [aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey) misurano solo chiamate API sviluppatore (LiViA, script, SDK). **Non** includono né intaccano la chat web Gemini™, NotebookLM™ o l'abbonamento consumer Google One™ AI Premium.
+- **Chiave Personale (\`set key=chiave_mia\`) vs Crediti Consumer**: Attinge solo alla quota sviluppatore Gemini API™ (100% gratuita nel Free Tier o regolata da Google Cloud Billing™) e **non** consuma mai le quote della chat web o di NotebookLM™.
+- **Modalità d'uso**: Gli utenti finali possono iniziare subito gratis o creare una chiave Free Tier dedicata in 1 clic (senza carta di credito); sviluppatori e creatori Live OS possono pre-configurarla in \`.lvarc\`, Impostazioni o URL (\`?key=...\`).
+- **Guida Interattiva**: Digita \`:he gem\` o \`:he key\`, oppure apri le **Impostazioni** (ingranaggio in alto).
 
-  Metodo 2 — Avvio Rapido (senza systemd):
-    Clicca "Copia comando xterm" in POSIX / ID e incollalo nel terminale.
-    Installa SIA ~/.local/bin/livia-bridge.py SIA ~/.local/bin/livia-open e
-    avvia subito il bridge in background (nohup). Al riavvio del PC il bridge
-    ripartirà comunque automaticamente appena lanci livia-open.
+### Traduzioni, Citazioni & Formattazione
 
-  Metodo 3 — Solo Launcher oppure Uso Manuale dai Sorgenti:
-    • Il pulsante "Copia installa livia-open" in POSIX / ID serve SOLO se vuoi
-      installare o aggiornare unicamente il file ~/.local/bin/livia-open senza
-      toccare il bridge/systemd.
-    • Se hai scaricato i sorgenti di LiViA e NON hai installato tramite
-      POSIX / ID, puoi eseguire lo script direttamente con Python 3:
-        python3 scripts/livia-open.py 'file da aprire.md'
-      oppure copiarlo a mano nella cartella ~/.local/bin/ come file eseguibile
-      chiamato 'livia-open' (NON dentro una sottocartella livia-open!):
-        mkdir -p ~/.local/bin
-        cp scripts/livia-open.py ~/.local/bin/livia-open
-        chmod 700 ~/.local/bin/livia-open
+- \`:tr <lingua>\` — Traduci documento o selezione (es. \`:tr inglese\`, \`:tr italiano\`, \`:tr latino\`)
+- \`:lat [tema]\` — Genera e inserisci una citazione latina con traduzione e commento (es. \`:lat tempo\`)
+- \`:gdoc\` / \`:gdocs\` — Apri il modulo di integrazione ed esportazione Google Docs / Word
 
-C. Avvio File da Terminale & Cartelle Fuori da $HOME (/mnt, /media):
-    livia-open 'file da aprire.md'
-    livia-open /mnt/disco/appunti.txt ../relazione.tex
-- Funzionalità principali:
-  • Apre file ovunque nel filesystem (es. /mnt, /media) purché il tuo utente
-    Linux abbia i permessi di lettura/scrittura.
-  • Risolve automaticamente percorsi relativi (., .., ~) in percorsi assoluti.
-  • Gestisce correttamente spazi, accenti e caratteri speciali (#, &, %, ?).
-  • Accetta più file sulla stessa riga (apre una finestra LiViA dedicata per
-    ciascun file, senza mescolare o sovrascrivere sessioni).
-  • Avvia automaticamente ~/.local/bin/livia-bridge.py in background se fermo.
-  • Lancia il browser in modalità sganciata liberando subito il terminale.
-- Variabili d'ambiente opzionali:
-  • LIVIA_ORIGIN       : Sovrascrive l'URL di LiViA (es. http://localhost:3000)
-  • LIVIA_BRIDGE_PORT  : Sovrascrive la porta del POSIX Bridge (default: 41937)
-  • LIVIA_BROWSER      : Forza un browser specifico (es. chromium, google-chrome)
-  • LIVIA_SUDO_TIMEOUT : Timeout pulizia inattività sudo live-sync (default 14400s)
-- Se il terminale risponde "livia-open: command not found", verifica che
-  ~/.local/bin sia nel $PATH (export PATH="$HOME/.local/bin:$PATH" in
-  ~/.bashrc o ~/.profile) oppure usa il percorso ~/.local/bin/livia-open.
+### Opzioni Editor (:set) & Scorciatoie Aiuto
 
-D. Modifica File Privilegiati / Root (sudo livia-open & File Manager con sudo):
-- Passaggio 1 (una sola volta su Debian/Ubuntu perché secure_path di sudo
-  esclude ~/.local/bin):
-    sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
-  (Disponibile anche con 1 clic in "POSIX / ID" -> "Abilita sudo livia-open".)
-- Passaggio 2 — Funziona automaticamente in ENTRAMBI i modi:
-  1) Da terminale:
-       sudo livia-open '/etc/fstab'
-       sudo livia-open '/mnt/protetto/config.conf'
-       (oppure: livia-open --sudo '/etc/fstab')
-  2) Avviando il tuo file manager con sudo (es. 'sudo mio-file-manager'):
-       Premi normalmente 'x' sul file protetto: livia-open eredita
-       automaticamente i privilegi sudo del file manager!
-- Sicurezza & funzionamento (modello sudoedit con sincronizzazione live):
-  • Chrome/Chromium e livia-bridge.py NON girano MAI come root: restano
-    sempre sull'utente desktop normale col tuo profilo PWA di LiViA.
-  • Nella barra in alto di LiViA compare il badge ambra [SUDO] con il
-    percorso reale del file di sistema aperto.
-  • Ogni :w in LiViA viene sincronizzato subito sul file originale come root
-    preservando proprietario, gruppo e permessi originali (anche su /mnt).
-  • Chiudendo la finestra o cambiando file, la cartella temporanea in /tmp
-    viene rimossa automaticamente.
+| Comando | Effetto |
+| :--- | :--- |
+| \`:set tw=80\` | Imposta \`textwidth\` per il comando \`gq\` |
+| \`:set syntax=on\\|off\` | Attiva o disattiva evidenziazione sintassi |
+| \`:set folding=on\\|off\` | Attiva o disattiva Code Folding |
+| \`:set number\` / \`:set nonu\` | Mostra o nascondi numeri di riga |
+| \`:set wrap\` / \`:set nowrap\` | Attiva o disattiva testo a capo automatico |
+| \`:set theme=dark\\|light\\|system\` | Imposta il tema visivo |
+| \`:set lang=it\\|en\` | Imposta la lingua dell'interfaccia |
+| \`:set fontsize=10-48\` | Imposta dimensione font (default: 16 desktop, 20 mobile) |
+| \`:%s/vecchio/nuovo/g\` | Cerca e sostituisci in tutto il file |
+| \`:he\` / \`:help\` | Apri questo manuale completo (\`help.md\`) |
+| \`:he gem\` / \`:he key\` | Salta alla sezione Gemini AI & API Key |
+| \`:he vim\` / \`:he cmd\` | Salta alla sezione Comandi Vim |
+| \`:he drive\` | Salta alla sezione Google Drive™ & Workspace |
+| \`:he posix\` / \`:he sudo\` / \`:he token\` | Salta alla guida Terminale (\`livia-open\`), POSIX Bridge, sudo e Token |
+| \`:he color md\` / \`:he figure md\` / \`:he table md\` | Apri le guide specifiche per Markdown |
 
-E. Integrazione File Manager (sezione [apri] e segnaposto {}):
-- Nei file manager che associano le estensioni a comandi shell usando {} come
-  segnaposto del file selezionato (es. sezione [apri]), inserisci:
-    md   = livia-open {}
-    txt  = livia-open {}
-    tex  = livia-open {}
-    docx = livia-open {}
-- Le righe pronte da copiare per [apri] sono sempre disponibili in "POSIX / ID".
-- Supporta anche apertura diretta via parametro URL (?file=/percorso) con
-  POSIX Bridge attivo e associazione PWA nativa ("Apri con" -> LiViA).
+---
 
-F. Comandi di Verifica e Diagnostica (SENZA sudo!):
-- Controlla lo stato del servizio utente systemd (SEMPRE --user, MAI sudo):
-    systemctl --user status livia-bridge
-- Riavvia il servizio o leggi gli ultimi 20 log del bridge:
-    systemctl --user restart livia-bridge
-    journalctl --user -u livia-bridge -n 20
-- Se avviato con il comando rapido (nohup) invece di systemd:
-    pgrep -af livia-bridge.py
-- Verifica che entrambi siano FILE eseguibili non vuoti (non cartelle):
-    ls -lh ~/.local/bin/livia-*
-    which livia-open
-  (In ls -lh entrambi devono iniziare con -rwx------ e avere dimensione > 0 B;
-  se inizia con "d" è una cartella creata per errore: rimuovila con
-  "rmdir ~/.local/bin/livia-open" e riesegui il comando da POSIX / ID.)
+## 6. Configurazione Personalizzata (.lvarc)
 
-G. Modalità Offline (PWA):
-- Installata come PWA, LiViA funziona completamente offline (editing Vim,
-  anteprima Markdown/LaTeX, esportazione PDF/DOCX/MD, file locali e POSIX
-  Bridge).
-- Senza rete appare un discreto badge "Offline" nella barra in alto; le sole
-  funzioni cloud (Gemini AI, Google Drive/Docs, Import URL) vengono messe in
-  pausa con avviso chiaro e si riattivano automaticamente al ritorno online.
+Il file virtuale \`.lvarc\` viene caricato automaticamente all'avvio. Modificalo con \`:e .lvarc\` o cliccando **"Apri / Modifica .lvarc"** nella scheda File:
 
-------------------------------------------------------------------------------
-9. AVVIO SERVER LOCALHOST & INSTALLAZIONE WEB APP (PWA)
-------------------------------------------------------------------------------
-Per eseguire LiViA privatamente sul tuo computer o rete locale senza utilizzare
-né divulgare l'URL pubblico di Google (azzerando il carico sui server cloud e
-lavorando in completa privacy anche offline):
+\`\`\`vim
+set key=LA_TUA_API_KEY
+set number
+set wrap
+set syntax=on
+set textwidth=80
+gem model gemini-helium
+set folding=on
+set fontsize=12
+set theme=dark
+set lang=it
+\`\`\`
 
-1. Prerequisiti:
-   - Node.js (versione 22 o superiore) e npm installati nel sistema.
+---
 
-2. Avvio del Server Locale:
-   - Estrai il pacchetto sorgente di LiViA o clona il repository in una cartella.
-   - Apri un terminale nella cartella ed installa le dipendenze:
-       npm install
-   - Avvia il server di sviluppo locale:
-       npm run dev
-   - Il server locale sarà immediatamente attivo su:
-       http://localhost:3000 (oppure http://127.0.0.1:3000)
+## 7. Integrazione Google Drive™ & Google Docs™
 
-3. Installazione come Web App (PWA) da Localhost:
-   - Su Desktop (Linux, Windows, macOS con Chrome, Chromium, Edge, Brave):
-     1. Visita http://localhost:3000 nel browser.
-     2. Clicca sull'icona "Installa" nella barra degli indirizzi (oppure Menu ⋮ -> "Salva e condividi" -> "Installa LiViA").
-     3. LiViA funzionerà come una vera app nativa a finestra dedicata con icona desktop.
-   - Su Android (collegato alla rete Wi-Fi locale):
-     1. Apri Chrome sull'IP del tuo PC locale (es. http://192.168.1.50:3000).
-     2. Tocca il Menu ⋮ di Chrome -> "Aggiungi a schermata Home" / "Installa app".
-     3. LiViA verrà installata direttamente tra le app del tuo dispositivo Android.
+- Connettiti tramite Google OAuth per aprire e salvare file di testo (\`.txt\`, \`.md\`), codice e Word (\`.docx\`) direttamente su Google Drive™.
+- Per superare la schermata *"App non verificata"*: clicca **Avanzate → Apri LiViA (non sicura)**.
+- Fai clic destro su qualsiasi file supportato in Google Drive™ e scegli **Apri con → LiViA Editor**.
 
-------------------------------------------------------------------------------
-10. DEPLOYMENT PWA & GITHUB PAGES
-------------------------------------------------------------------------------
-LiViA è sviluppata esclusivamente come Progressive Web App (PWA). Questo significa:
-- Nessun eseguibile nativo: Non sono necessari file .exe, .app, .dmg o .apk.
-- Compatibilità universale: Funziona nativamente in qualsiasi browser moderno su ogni OS.
-- Supporto offline: Sfrutta i Service Workers per l'utilizzo anche senza connessione.
+---
 
-Come pubblicare su GitHub Pages (Consigliato — GitHub Actions automatico):
-1. Carica il repository su GitHub (include già .github/workflows/deploy.yml
-   configurato con Node.js 22 e rilevamento automatico del percorso base).
-2. Nel repository GitHub vai in: Settings -> Pages -> Build and deployment
-   e imposta Source su: "GitHub Actions".
-3. Fai push su 'main' (oppure avvia manualmente il workflow "Deploy to GitHub Pages").
+## 8. Terminale Linux (livia-open), File Manager & POSIX Bridge
 
-Build manuale per sottocartella GitHub Pages (es. https://utente.github.io/livia-app/):
-1. Assicurati di avere Node.js 22+ ed esegui: npm install
-2. Compila specificando il percorso base del repository (NON usare 'npm run build'
-   semplice su una sottocartella, altrimenti JS/CSS/PWA andranno in 404!):
-     npx vite build --base=/livia-app/
-     touch dist/.nojekyll
-3. Pubblica il contenuto di 'dist/' sul ramo gh-pages.
-   (Usa 'npm run build' semplice solo su domini radice o localhost.)
+Su desktop Linux, LiViA si integra direttamente con il filesystem locale, il terminale e il tuo file manager senza finestre di dialogo del browser — anche al 100% offline.
 
-------------------------------------------------------------------------------
-11. RISOLUZIONE PROBLEMI (Aggiornamenti Android)
-------------------------------------------------------------------------------
-Se hai installato LiViA come App su Android (PWA) e non ricevi gli ultimi aggiornamenti,
-il Service Worker di Chrome potrebbe bloccarli nella cache offline. Per forzare un aggiornamento pulito:
-1. Disinstalla l'app LiViA dal tuo dispositivo.
-2. Vai in Impostazioni Android > App > Chrome
-3. Seleziona "Spazio di archiviazione e cache"
-4. Tocca "Gestisci spazio" e poi "Elimina tutti i dati"
-5. Installa nuovamente LiViA direttamente dall'URL ufficiale:
-   https://martdivenus.github.io/livia-app
+### 8.1 File Installati (FILE eseguibili, NON cartelle)
 
-⚠️ Attenzione: il passaggio 4 è radicale e ti disconnetterà dagli altri siti su Chrome.
-È consigliato solo se l'App non si aggiorna in alcun modo.
+Dentro \`~/.local/bin/\` (già nel \`$PATH\` utente Linux), LiViA installa **due file eseguibili Python 3 autonomi**:
 
-------------------------------------------------------------------------------
-12. PRESENTAZIONE E SISTEMI OPERATIVI SUPPORTATI
-------------------------------------------------------------------------------
-LiViA è un editor di testo e codice leggero in stile Vim, progettato per
-garantire la massima produttività e portabilità su qualsiasi dispositivo.
+1. **\`~/.local/bin/livia-bridge.py\`**
+   - Demone locale su loopback (\`http://127.0.0.1:41937\`) che abilita lettura/scrittura diretta su disco per \`:e\`, \`:r\`, \`:tear\` e \`:w\` (100% offline).
+   - Di default (\`LIVIA_ALLOW_FULL_FS=1\`) consente l'accesso all'**intero filesystem Linux** (inclusi \`/mnt\`, \`/media\`, \`/opt\`) rispettando sempre i permessi reali del kernel Linux per l'utente e **bloccando sempre** \`~/.ssh\`, \`~/.gnupg\` e \`~/.config/livia-bridge\`.
+   - Puoi comunque limitarlo a \`$HOME\` in qualsiasi momento da **POSIX / ID**.
+2. **\`~/.local/bin/livia-open\`**
+   - **FILE** eseguibile Python 3 del launcher (\`chmod 700\`, salvato *senza* estensione \`.py\` così puoi digitare \`livia-open a.txt\`).
+   - **Attenzione**: \`~/.local/bin/livia-open\` è un **FILE**, non una cartella. Non creare una cartella chiamata \`~/.local/bin/livia-open/\`.
+3. **\`~/.config/systemd/user/livia-bridge.service\`** *(solo con Auto-avvio systemd)*
+   - Servizio utente systemd che avvia \`livia-bridge.py\` automaticamente a ogni login.
 
-Caratteristiche principali:
-- Supporto per molteplici linguaggi di programmazione e markup
-- Integrazione nativa con Google Drive™, Google Docs™ e Google Gemini AI™
-- Esportazione formattata in PDF, DOCX, TEX e Markdown
-- Interfaccia da terminale altamente personalizzabile tramite .lvarc
+### 8.2 Come Installare (POSIX / ID)
 
-Piattaforme di sviluppo: Ecosistema Google™
-Autore: Ing. Mario Fantini (https://mariofantini.eu)
-Email di supporto: support-livia-editor@googlegroups.com
-Licenza: CC BY-NC 4.0 (Non commerciale con attribuzione)
+Apri **POSIX / ID** nella barra in alto e scegli **un solo** metodo:
 
-* Avviso sulla Proprietà Intellettuale:
-Questa architettura software, logica di parsing e codice sorgente sono opera 
-proprietaria dell'autore. Manifestazioni di interesse per l'acquisizione completa 
-dei diritti commerciali e il buyout di proprietà sono ben accette, previo accordo 
-economico, pur preservando la paternità storica e morale.
-==============================================================================
+- **Metodo 1 — Consigliato (\`Auto-avvio systemd\`)**: Installa in un solo colpo \`~/.local/bin/livia-bridge.py\`, \`~/.local/bin/livia-open\` e il servizio utente systemd. Si può rieseguire in sicurezza anche a servizio già attivo (ferma il servizio in modo pulito, aggiorna script e unit, esegue \`daemon-reload\` e \`restart\`). Poi clicca **Verifica & Connetti**.
+- **Metodo 2 — Avvio Rapido (\`Copia comando xterm\`)**: Installa entrambi i file e avvia il bridge in background (\`nohup\`) senza systemd. Al riavvio del PC \`livia-open\` riavvia il bridge automaticamente se spento.
+- **Metodo 3 — Solo Launcher / Uso Manuale dai Sorgenti**:
+  - Usa **"Copia installa livia-open"** in **POSIX / ID** solo per installare o aggiornare unicamente \`~/.local/bin/livia-open\`.
+  - Oppure esegui direttamente dai sorgenti clonati:
+
+\`\`\`bash
+python3 scripts/livia-open.py 'file da aprire.md'
+\`\`\`
+
+Oppure installalo a mano come file eseguibile:
+
+\`\`\`bash
+mkdir -p ~/.local/bin
+cp scripts/livia-open.py ~/.local/bin/livia-open
+chmod 700 ~/.local/bin/livia-open
+\`\`\`
+
+### 8.3 Avvio da Terminale & Intero Filesystem (/mnt, /media)
+
+\`\`\`bash
+livia-open 'file da aprire.md'
+livia-open /mnt/disco/appunti.txt ../relazione.tex
+\`\`\`
+
+- Apre file ovunque nel filesystem (es. \`/mnt\`, \`/media\`) purché il tuo utente Linux abbia i permessi di lettura/scrittura.
+- Risolve automaticamente percorsi relativi (\`.\`, \`..\`, \`~\`), spazi, accenti e caratteri speciali (\`#\`, \`&\`, \`%\`, \`?\`).
+- Accetta più file sulla stessa riga (una finestra LiViA dedicata per file) e libera subito il terminale.
+- Variabili opzionali: \`LIVIA_ORIGIN\`, \`LIVIA_BRIDGE_PORT\` (default \`41937\`), \`LIVIA_BROWSER\`, \`LIVIA_SUDO_TIMEOUT\` (default \`14400\`s).
+- Se la shell risponde \`livia-open: command not found\`, aggiungi \`export PATH="$HOME/.local/bin:$PATH"\` in \`~/.bashrc\` o \`~/.profile\`.
+
+### 8.4 Modifica File Privilegiati (sudo livia-open & File Manager con sudo)
+
+**Passaggio 1 (una sola volta su Debian/Ubuntu perché \`secure_path\` di \`sudo\` esclude \`~/.local/bin\`):**
+
+\`\`\`bash
+sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
+\`\`\`
+
+*(Disponibile anche con 1 clic in **POSIX / ID → Abilita sudo livia-open**.)*
+
+**Passaggio 2 — Funziona automaticamente in entrambi i modi:**
+
+1. **Da terminale**:
+   \`\`\`bash
+   sudo livia-open '/etc/fstab'
+   sudo livia-open '/mnt/protetto/config.conf'
+   livia-open --sudo '/etc/fstab'
+   \`\`\`
+2. **Avviando il tuo file manager con \`sudo\`** (es. \`sudo mio-file-manager\`):
+   - Apri normalmente il file protetto: \`livia-open\` eredita automaticamente i privilegi \`sudo\` del file manager!
+
+**Modello di sicurezza (\`sudoedit\` con sincronizzazione live):**
+- Chrome/Chromium e \`livia-bridge.py\` **non girano mai come \`root\`**: restano sempre sull'utente desktop normale col tuo profilo PWA di LiViA.
+- Nella barra in alto compare il badge ambra **\`SUDO\`** con il percorso reale del file di sistema aperto.
+- Ogni \`:w\` in LiViA viene sincronizzato subito sul file originale come \`root\` preservando proprietario, gruppo e permessi (anche su dischi \`/mnt\`).
+- Chiudendo la finestra o cambiando file, la cartella temporanea in \`/tmp\` viene rimossa automaticamente.
+
+### 8.5 Integrazione File Manager ([apri] & {})
+
+Nei file manager che associano estensioni a comandi shell usando \`{}\` come segnaposto del file selezionato:
+
+\`\`\`ini
+[apri]
+md   = livia-open {}
+txt  = livia-open {}
+tex  = livia-open {}
+docx = livia-open {}
+\`\`\`
+
+Supporta anche apertura diretta via URL (\`?file=/percorso\`) con POSIX Bridge attivo e associazione PWA nativa (**Apri con → LiViA**).
+
+### 8.6 Sicurezza: Token 256-bit & Pulsante "Rigenera token"
+
+- \`livia-bridge.py\` ascolta esclusivamente su loopback (\`127.0.0.1\`) e richiede **sia** l'\`Origin\` autorizzato del browser **sia** un **token segreto a 256-bit** (\`X-Livia-Token\`) condiviso solo tra LiViA (nel browser) e il tuo file locale \`~/.local/bin/livia-bridge.py\`.
+- Questo impedisce a qualunque altro sito web, scheda del browser o processo locale non autorizzato di leggere o scrivere i tuoi file tramite il bridge.
+- **A cosa serve \`Rigenera token\`** (in **POSIX / ID**): serve a **ruotare la chiave segreta** solo se sospetti che il vecchio token sia stato esposto (es. hai condiviso per errore il file \`livia-bridge.py\` o il comando copiato) oppure vuoi revocare una vecchia istanza del bridge. Dopo averlo cliccato basta rieseguire una volta **Auto-avvio systemd** (o **Copia comando xterm**) per aggiornare \`~/.local/bin/livia-bridge.py\` col nuovo token. Nell'uso normale non serve mai toccarlo.
+
+### 8.7 Comandi di Verifica e Diagnostica (SENZA sudo)
+
+Usa **sempre** \`--user\` e **mai** \`sudo\` per il servizio utente del bridge:
+
+\`\`\`bash
+systemctl --user status livia-bridge
+systemctl --user restart livia-bridge
+journalctl --user -u livia-bridge -n 20
+ls -lh ~/.local/bin/livia-*
+which livia-open
+\`\`\`
+
+Se avviato con Avvio Rapido (\`nohup\`) invece di systemd:
+
+\`\`\`bash
+pgrep -af livia-bridge.py
+\`\`\`
+
+### 8.8 Modalità Offline (PWA)
+
+Installata come PWA, LiViA funziona completamente offline (editing Vim, anteprima Markdown/LaTeX, esportazione PDF/DOCX/MD, file locali e POSIX Bridge). Senza rete appare un discreto badge **Offline** in alto, mentre le sole funzioni cloud (Gemini AI, Google Drive/Docs, Import URL) vanno in pausa e si riattivano automaticamente al ritorno online.
+
+---
+
+## 9. Server Localhost & Installazione PWA
+
+Per eseguire LiViA privatamente sul tuo PC o rete locale:
+
+1. **Prerequisiti**: Node.js 22+ e npm.
+2. **Avvio Server Locale**:
+   \`\`\`bash
+   npm install
+   npm run dev
+   \`\`\`
+   Apri \`http://localhost:3000\` (oppure \`http://127.0.0.1:3000\`).
+3. **Installazione come PWA**:
+   - **Desktop (Chrome, Chromium, Edge, Brave)**: Clicca l'icona **Installa** nella barra degli indirizzi (o Menu ⋮ → *Salva e condividi* → *Installa LiViA*).
+   - **Android (Wi-Fi locale)**: Apri l'IP LAN del PC (es. \`http://192.168.1.50:3000\`) in Chrome → Menu ⋮ → *Aggiungi a schermata Home / Installa app*.
+
+---
+
+## 10. Deployment PWA & GitHub Pages
+
+LiViA è una Progressive Web App (PWA) pura: nessun binario nativo da distribuire.
+
+### GitHub Actions Automatico (Consigliato)
+
+1. Carica il repository su GitHub (include già \`.github/workflows/deploy.yml\` con Node.js 22 e rilevamento automatico del percorso base).
+2. Su GitHub vai in **Settings → Pages → Build and deployment** e imposta **Source** su **GitHub Actions**.
+3. Fai push su \`main\` (o avvia manualmente il workflow *Deploy to GitHub Pages*).
+
+### Build Manuale per Sottocartella GitHub Pages
+
+Per una sottocartella come \`https://utente.github.io/livia-app/\`, passa sempre \`--base\` (mai \`npm run build\` semplice):
+
+\`\`\`bash
+npm install
+npx vite build --base=/livia-app/
+touch dist/.nojekyll
+\`\`\`
+
+Poi pubblica il contenuto di \`dist/\` sul ramo \`gh-pages\`.
+
+---
+
+## 11. Risoluzione Problemi (Aggiornamenti Android)
+
+Se la PWA su Android non riceve gli ultimi aggiornamenti per via della cache del Service Worker:
+
+1. Disinstalla l'app LiViA dal dispositivo.
+2. Vai in **Impostazioni Android → App → Chrome → Spazio di archiviazione e cache**.
+3. Tocca **Gestisci spazio → Elimina tutti i dati** *(attenzione: disconnette gli altri siti su Chrome; usare solo se l'app rifiuta di aggiornarsi)*.
+4. Reinstalla LiViA dall'URL ufficiale: \`https://martdivenus.github.io/livia-app\`.
+
+---
+
+## 12. Presentazione, Autore & Licenza
+
+- **Piattaforma di sviluppo**: Ecosistema Google™
+- **Autore**: Ing. Mario Fantini ([mariofantini.eu](https://mariofantini.eu))
+- **Supporto**: \`support-livia-editor@googlegroups.com\`
+- **Licenza**: CC BY-NC 4.0 (Non commerciale con attribuzione)
+
+*Avviso sulla Proprietà Intellettuale*: Questa architettura software, logica di parsing e codice sorgente sono opera proprietaria dell'autore. Manifestazioni di interesse per l'acquisizione completa dei diritti commerciali e il buyout di proprietà sono ben accette, previo accordo economico, pur preservando la paternità storica e morale.
 `
 };
 
