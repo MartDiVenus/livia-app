@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """
-livia-open.py (v1.1) — Launcher Linux per aprire file da terminale o file manager ([apri] {}) in una nuova finestra LiViA.
+livia-open.py (v1.2) — Launcher Linux per aprire file da terminale o file manager ([apri] {}) in una nuova finestra LiViA.
+- Modalità di default (staccata): 'livia-open file.txt' apre la finestra sul profilo Chrome principale e libera subito il terminale.
+- Modalità foreground (bloccante): 'livia-open -f file.txt' (alias: --foreground, --wait) avvia un profilo Chrome temporaneo
+  isolato (/tmp/livia-fg-...), collega automaticamente il POSIX Bridge locale e attende la chiusura di tutte le finestre aperte.
+  Ideale per script, 'EDITOR="livia-open -f"' e 'sudo livia-open -f /etc/fstab'.
+  Premendo Ctrl+C il terminale si libera subito (codice 130) lasciando aperta LiViA; un reaper in background pulisce /tmp alla chiusura.
 - Codifica in sicurezza spazi, #, &, %, ? e caratteri speciali nell'URL (?file=...).
 - Verifica che livia-bridge.py sia in ascolto su 127.0.0.1:41937 (avviandolo come utente normale se necessario).
 - Modalità SUDO automatica in stile sudoedit (live-sync ad ogni :w):
-  • Da terminale: 'sudo livia-open /etc/fstab' oppure 'livia-open --sudo /etc/fstab'
+  • Da terminale: 'sudo livia-open /etc/fstab', 'sudo livia-open -f /etc/fstab' oppure 'livia-open -f --sudo /etc/fstab'
   • Da file manager avviato con sudo: eredita automaticamente i privilegi root (euid=0 + SUDO_USER)
   • Chrome/Chromium e livia-bridge.py girano SEMPRE come utente desktop normale (mai come root!).
   • Ogni :w in LiViA viene sincronizzato in tempo reale sul file originale preservando proprietario e permessi.
@@ -22,6 +27,7 @@ import hashlib
 import json
 import os
 import pwd
+import re
 import secrets
 import shutil
 import signal
@@ -39,11 +45,12 @@ LIVIA_ORIGIN = os.environ.get(
     "https://ais-pre-cx2wjgtullqlljij7htqqx-90238823391.europe-west2.run.app",
 ).rstrip("/")
 SUDO_IDLE_TIMEOUT = int(os.environ.get("LIVIA_SUDO_TIMEOUT", "14400"))  # 4 ore di inattività
+PROFILE_REAPER_MAX_AGE = 7 * 24 * 3600  # 7 giorni max di sicurezza
 
 
-def is_bridge_listening() -> bool:
+def is_bridge_listening(port: int = BRIDGE_PORT) -> bool:
     try:
-        with socket.create_connection((BRIDGE_HOST, BRIDGE_PORT), timeout=0.15):
+        with socket.create_connection((BRIDGE_HOST, port), timeout=0.15):
             return True
     except OSError:
         return False
@@ -135,8 +142,53 @@ def make_drop_privs_fn(pw):
     return _drop
 
 
-def ensure_bridge_running(user_pw=None) -> None:
-    if is_bridge_listening():
+def read_bridge_credentials(user_home: str = "") -> dict:
+    """Legge porta, token e flag Full-FS dallo script locale ~/.local/bin/livia-bridge.py (solo locale)."""
+    home_dir = user_home or os.path.expanduser("~")
+    bridge_script = os.path.join(home_dir, ".local", "bin", "livia-bridge.py")
+
+    port = BRIDGE_PORT
+    token = os.environ.get("LIVIA_BRIDGE_TOKEN", "").strip()
+    env_full_fs = os.environ.get("LIVIA_ALLOW_FULL_FS")
+    allow_full_fs = True if env_full_fs is None else env_full_fs.strip().lower() in ("1", "true", "yes", "on")
+
+    if os.path.isfile(bridge_script):
+        try:
+            with open(bridge_script, "r", encoding="utf-8", errors="ignore") as fh:
+                src = fh.read(32768)
+            if not os.environ.get("LIVIA_BRIDGE_PORT"):
+                m_port = re.search(r'PORT\s*=\s*int\(os\.environ\.get\("LIVIA_BRIDGE_PORT",\s*"(\d+)"\)\)', src)
+                if m_port:
+                    parsed_port = int(m_port.group(1))
+                    if 1024 <= parsed_port <= 65535:
+                        port = parsed_port
+            if not token:
+                m_tok = re.search(r'TOKEN\s*=\s*os\.environ\.get\("LIVIA_BRIDGE_TOKEN",\s*"([^"]+)"\)', src)
+                if m_tok:
+                    token = m_tok.group(1).strip()
+            if env_full_fs is None:
+                m_fs = re.search(r'ALLOW_FULL_FS\s*=\s*os\.environ\.get\("LIVIA_ALLOW_FULL_FS",\s*"([^"]+)"\)', src)
+                if m_fs:
+                    allow_full_fs = m_fs.group(1).strip().lower() in ("1", "true", "yes", "on")
+        except Exception:
+            pass
+
+    return {"port": port, "token": token, "allow_full_fs": allow_full_fs}
+
+
+def build_bridge_hash(creds: dict) -> str:
+    """Costruisce il frammento hash client-side (#...) per autoconfigurare il Bridge nei profili Chrome temporanei."""
+    token = (creds.get("token") or "").strip()
+    if len(token) < 16:
+        return ""
+    port = int(creds.get("port") or BRIDGE_PORT)
+    full_fs = "1" if creds.get("allow_full_fs", True) else "0"
+    enc_token = urllib.parse.quote(token, safe="")
+    return f"#bridgePort={port}&bridgeToken={enc_token}&bridgeFullFs={full_fs}"
+
+
+def ensure_bridge_running(user_pw=None, port: int = BRIDGE_PORT) -> None:
+    if is_bridge_listening(port):
         return
     home_dir = user_pw.pw_dir if user_pw else os.path.expanduser("~")
     bridge_script = os.path.join(home_dir, ".local", "bin", "livia-bridge.py")
@@ -155,7 +207,7 @@ def ensure_bridge_running(user_pw=None) -> None:
         subprocess.Popen([sys.executable, bridge_script], **kwargs)
         for _ in range(28):
             time.sleep(0.05)
-            if is_bridge_listening():
+            if is_bridge_listening(port):
                 break
     except Exception:
         pass
@@ -193,7 +245,16 @@ def normalize_arg_path(raw: str, user_home: str = "") -> str:
     return os.path.abspath(cleaned)
 
 
-def launch_url(browser: str, url: str, user_pw=None) -> None:
+def create_temp_profile_dir(user_pw=None) -> str:
+    uid = user_pw.pw_uid if user_pw else os.getuid()
+    profile_dir = f"/tmp/livia-fg-{uid}-{secrets.token_hex(6)}"
+    os.makedirs(profile_dir, mode=0o700, exist_ok=False)
+    if user_pw and os.geteuid() == 0:
+        os.chown(profile_dir, user_pw.pw_uid, user_pw.pw_gid)
+    return profile_dir
+
+
+def launch_url(browser: str, url: str, user_pw=None, profile_dir: str = "") -> subprocess.Popen:
     kwargs = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -203,7 +264,157 @@ def launch_url(browser: str, url: str, user_pw=None) -> None:
     if user_pw and os.geteuid() == 0:
         kwargs["env"] = build_user_env(user_pw)
         kwargs["preexec_fn"] = make_drop_privs_fn(user_pw)
-    subprocess.Popen([browser, "--new-window", f"--app={url}"], **kwargs)
+    cmd = [browser]
+    if profile_dir:
+        cmd.extend([
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-default-apps",
+            "--no-service-autorun",
+            "--disable-background-mode",
+        ])
+    cmd.extend(["--new-window", f"--app={url}"])
+    return subprocess.Popen(cmd, **kwargs)
+
+
+def is_pid_running(pid: int) -> bool:
+    if pid <= 1:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    proc_stat = f"/proc/{pid}/stat"
+    if os.path.exists(proc_stat):
+        try:
+            with open(proc_stat, "r", encoding="utf-8", errors="ignore") as fh:
+                data = fh.read()
+            rparen = data.rfind(")")
+            if rparen != -1 and len(data) > rparen + 2:
+                state = data[rparen + 2]
+                if state in ("Z", "X"):
+                    return False
+        except Exception:
+            pass
+    return True
+
+
+def is_safe_temp_profile_path(path: str) -> bool:
+    norm = os.path.normpath(path)
+    return os.path.dirname(norm) == "/tmp" and os.path.basename(norm).startswith("livia-fg-")
+
+
+def run_profile_reaper(entries: list) -> int:
+    """Attende in background la chiusura dei processi Chrome rimasti aperti dopo Ctrl+C e pulisce /tmp/livia-fg-*."""
+    targets = []
+    for entry in entries:
+        if ":" not in entry:
+            continue
+        pid_str, prof_dir = entry.split(":", 1)
+        if not pid_str.isdigit():
+            continue
+        pid = int(pid_str)
+        if pid > 1 and is_safe_temp_profile_path(prof_dir):
+            targets.append((pid, os.path.normpath(prof_dir)))
+
+    if not targets:
+        return 0
+
+    started = time.monotonic()
+    try:
+        while targets and (time.monotonic() - started) < PROFILE_REAPER_MAX_AGE:
+            remaining = []
+            for pid, prof_dir in targets:
+                if is_pid_running(pid):
+                    remaining.append((pid, prof_dir))
+                else:
+                    shutil.rmtree(prof_dir, ignore_errors=True)
+            targets = remaining
+            if targets:
+                time.sleep(1.0)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def spawn_profile_reaper(entries: list, user_pw=None) -> None:
+    if not entries:
+        return
+    try:
+        kwargs = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "start_new_session": True,
+        }
+        if user_pw and os.geteuid() == 0:
+            kwargs["env"] = build_user_env(user_pw)
+            kwargs["preexec_fn"] = make_drop_privs_fn(user_pw)
+        subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "--_reap-profile", *entries],
+            **kwargs,
+        )
+    except Exception:
+        pass
+
+
+def finalize_sudo_staging(staging_dir: str) -> None:
+    """Garantisce che il watcher root completi l'ultimo sync e rimuova lo staging prima che livia-open -f esca."""
+    if not staging_dir or not os.path.isdir(staging_dir):
+        return
+    closed_marker = os.path.join(staging_dir, ".closed")
+    if not os.path.exists(closed_marker):
+        try:
+            with open(closed_marker, "w", encoding="utf-8") as fh:
+                fh.write("1")
+        except Exception:
+            pass
+    for _ in range(50):
+        if not os.path.exists(staging_dir):
+            break
+        time.sleep(0.05)
+
+
+def wait_foreground_sessions(sessions: list, user_pw=None) -> int:
+    try:
+        while True:
+            still_alive = False
+            for sess in sessions:
+                proc = sess["proc"]
+                if proc.poll() is None:
+                    still_alive = True
+                elif not sess["cleaned"]:
+                    finalize_sudo_staging(sess["sudo_staging_dir"])
+                    shutil.rmtree(sess["profile_dir"], ignore_errors=True)
+                    sess["cleaned"] = True
+            if not still_alive:
+                break
+            time.sleep(0.15)
+        return 0
+    except KeyboardInterrupt:
+        reaper_items = []
+        for sess in sessions:
+            if sess["cleaned"]:
+                continue
+            proc = sess["proc"]
+            if proc.poll() is not None:
+                finalize_sudo_staging(sess["sudo_staging_dir"])
+                shutil.rmtree(sess["profile_dir"], ignore_errors=True)
+                sess["cleaned"] = True
+            else:
+                reaper_items.append(f"{proc.pid}:{sess['profile_dir']}")
+        if reaper_items:
+            spawn_profile_reaper(reaper_items, user_pw)
+        sys.stderr.write(
+            "\nlivia-open: terminale liberato (LiViA resta aperta; pulizia profilo automatica alla chiusura).\n"
+        )
+        sys.stderr.flush()
+        return 130
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -413,25 +624,79 @@ def prepare_sudo_staging(abs_target: str, user_pw) -> tuple[str, str]:
     return staging_path, abs_target
 
 
+def parse_cli_args(raw_args: list) -> tuple[bool, bool, bool, list]:
+    foreground = False
+    want_sudo = False
+    show_help = False
+    file_args = []
+    stop_flags = False
+
+    for a in raw_args:
+        if stop_flags:
+            if a.strip():
+                file_args.append(a)
+            continue
+        if a == "--":
+            stop_flags = True
+        elif a in ("-f", "--foreground", "--wait"):
+            foreground = True
+        elif a in ("-s", "--sudo"):
+            want_sudo = True
+        elif a in ("-h", "--help"):
+            show_help = True
+        elif a.startswith("-") and not a.startswith("--") and len(a) > 2 and set(a[1:]).issubset({"f", "s", "h"}):
+            if "f" in a[1:]:
+                foreground = True
+            if "s" in a[1:]:
+                want_sudo = True
+            if "h" in a[1:]:
+                show_help = True
+        elif a.strip():
+            file_args.append(a)
+
+    return foreground, want_sudo, show_help, file_args
+
+
+def print_usage() -> None:
+    sys.stdout.write(
+        "Uso: livia-open [opzioni] [--] [file ...]\n"
+        "\n"
+        "Opzioni:\n"
+        "  -f, --foreground, --wait  Attende la chiusura di tutte le finestre LiViA (profilo Chrome isolato)\n"
+        "  -s, --sudo                Apre file protetti come root in modalità sudoedit live-sync\n"
+        "  -h, --help                Mostra questo messaggio di aiuto\n"
+        "\n"
+        "Esempi:\n"
+        "  livia-open appunti.md                  Apre staccato dal terminale\n"
+        "  livia-open -f appunti.md               Attende la chiusura (:q / :wq / Alt+F4)\n"
+        "  sudo livia-open -f /etc/fstab          Modifica privilegiata bloccante\n"
+        "  EDITOR=\"livia-open -f\" crontab -e      Usa LiViA come editor di terminale\n"
+    )
+
+
 def main() -> int:
     if len(sys.argv) >= 3 and sys.argv[1] == "--_watch-sudo":
         return run_sudo_watcher(sys.argv[2])
+    if len(sys.argv) >= 3 and sys.argv[1] == "--_reap-profile":
+        return run_profile_reaper(sys.argv[2:])
 
-    raw_args = list(sys.argv[1:])
-    want_sudo = False
-    file_args = []
-    for a in raw_args:
-        if a in ("--sudo", "-s"):
-            want_sudo = True
-        elif a.strip():
-            file_args.append(a)
+    foreground, want_sudo, show_help, file_args = parse_cli_args(list(sys.argv[1:]))
+    if show_help:
+        print_usage()
+        return 0
 
     if want_sudo and os.geteuid() != 0:
         sudo_bin = shutil.which("sudo")
         if not sudo_bin:
             sys.stderr.write("livia-open: comando 'sudo' non trovato.\n")
             return 1
-        os.execvp(sudo_bin, [sudo_bin, "-E", sys.executable, os.path.abspath(__file__), *file_args])
+        reexec_args = [sudo_bin, "-E", sys.executable, os.path.abspath(__file__)]
+        if foreground:
+            reexec_args.append("--foreground")
+        if file_args:
+            reexec_args.append("--")
+            reexec_args.extend(file_args)
+        os.execvp(sudo_bin, reexec_args)
         return 0
 
     is_root = os.geteuid() == 0
@@ -448,31 +713,62 @@ def main() -> int:
         sys.stderr.write("livia-open: nessun browser Chromium/Chrome trovato (imposta LIVIA_BROWSER).\n")
         return 1
 
-    ensure_bridge_running(user_pw)
+    user_home = user_pw.pw_dir if user_pw else ""
+    creds = read_bridge_credentials(user_home)
+    ensure_bridge_running(user_pw, creds["port"])
+    hash_suffix = build_bridge_hash(creds) if foreground else ""
+
+    sessions = []
 
     if not file_args:
         nonce = f"{int(time.time() * 1000)}-{os.getpid()}"
-        launch_url(browser, f"{LIVIA_ORIGIN}/?win={nonce}", user_pw)
+        url = f"{LIVIA_ORIGIN}/?win={nonce}{hash_suffix}"
+        profile_dir = create_temp_profile_dir(user_pw) if foreground else ""
+        proc = launch_url(browser, url, user_pw, profile_dir)
+        if foreground:
+            sessions.append({
+                "proc": proc,
+                "profile_dir": profile_dir,
+                "sudo_staging_dir": "",
+                "cleaned": False,
+            })
+            return wait_foreground_sessions(sessions, user_pw)
         return 0
 
-    user_home = user_pw.pw_dir if user_pw else ""
     for idx, raw_arg in enumerate(file_args):
         abs_path = normalize_arg_path(raw_arg, user_home)
         nonce = f"{int(time.time() * 1000)}-{os.getpid()}-{idx}"
+        profile_dir = create_temp_profile_dir(user_pw) if foreground else ""
+        sudo_staging_dir = ""
+
         if is_root:
             try:
                 staging_path, real_target = prepare_sudo_staging(abs_path, user_pw)
+                sudo_staging_dir = os.path.dirname(staging_path)
             except Exception as exc:
+                if profile_dir:
+                    shutil.rmtree(profile_dir, ignore_errors=True)
                 sys.stderr.write(f"livia-open (sudo): impossibile preparare '{abs_path}': {exc}\n")
                 continue
             enc_staging = urllib.parse.quote(staging_path, safe="/")
             enc_target = urllib.parse.quote(real_target, safe="/")
-            url = f"{LIVIA_ORIGIN}/?file={enc_staging}&sudoTarget={enc_target}&win={nonce}"
-            launch_url(browser, url, user_pw)
+            url = f"{LIVIA_ORIGIN}/?file={enc_staging}&sudoTarget={enc_target}&win={nonce}{hash_suffix}"
+            proc = launch_url(browser, url, user_pw, profile_dir)
         else:
             encoded_path = urllib.parse.quote(abs_path, safe="/")
-            url = f"{LIVIA_ORIGIN}/?file={encoded_path}&win={nonce}"
-            launch_url(browser, url, None)
+            url = f"{LIVIA_ORIGIN}/?file={encoded_path}&win={nonce}{hash_suffix}"
+            proc = launch_url(browser, url, None, profile_dir)
+
+        if foreground:
+            sessions.append({
+                "proc": proc,
+                "profile_dir": profile_dir,
+                "sudo_staging_dir": sudo_staging_dir,
+                "cleaned": False,
+            })
+
+    if foreground and sessions:
+        return wait_foreground_sessions(sessions, user_pw)
 
     return 0
 

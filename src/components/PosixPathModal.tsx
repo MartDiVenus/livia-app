@@ -1189,8 +1189,8 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
 
               <p className="text-[11px] text-zinc-300 leading-relaxed">
                 {isIt
-                  ? 'Se hai già usato "Auto-avvio systemd" o "Copia comando xterm" sopra, il file eseguibile ~/.local/bin/livia-open (è un file Python eseguibile, NON una cartella) è già stato installato automaticamente insieme a livia-bridge.py: ti basta copiare le righe [apri] qui sotto. Per file di root/sistema usa "sudo livia-open file" da terminale oppure avvia il file manager con sudo: livia-open eredita sudo automaticamente, tiene Chrome sull\'utente normale e sincronizza ogni :w in tempo reale.'
-                  : 'If you already ran "systemd auto-start" or "Copy terminal command" above, the executable file ~/.local/bin/livia-open (an executable Python file, NOT a folder) was already installed automatically alongside livia-bridge.py: just copy the [apri] rules below. For root/system files, run "sudo livia-open file" from terminal or launch your file manager with sudo: livia-open automatically inherits sudo, keeps Chrome unprivileged, and live-syncs every :w.'}
+                  ? 'Se hai già usato "Auto-avvio systemd" o "Copia comando xterm" sopra, il file eseguibile ~/.local/bin/livia-open (è un file Python eseguibile, NON una cartella) è già stato installato automaticamente insieme a livia-bridge.py. Di default libera subito il terminale; con -f (--foreground / --wait) attende la chiusura di tutte le finestre aperte (ideale per script ed EDITOR="livia-open -f"; Ctrl+C libera il terminale lasciando LiViA aperta). Per file di root usa "sudo livia-open [-f] file" o il file manager con sudo.'
+                  : 'If you already ran "systemd auto-start" or "Copy terminal command" above, the executable file ~/.local/bin/livia-open (an executable Python file, NOT a folder) was already installed alongside livia-bridge.py. By default it detaches immediately; with -f (--foreground / --wait) it waits until all opened windows close (ideal for scripts and EDITOR="livia-open -f"; Ctrl+C frees the terminal while keeping LiViA open). For root files, use "sudo livia-open [-f] file" or a sudo file manager.'}
               </p>
 
               <pre className="p-2.5 rounded-lg bg-zinc-950/90 border border-zinc-800 text-[11px] font-mono text-emerald-200 overflow-x-auto leading-relaxed select-all">
@@ -1253,8 +1253,8 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
 
               <p className="text-[10px] text-zinc-400 leading-relaxed">
                 {isIt
-                  ? 'Suggerimento sudo (Debian/Ubuntu): clicca "Abilita sudo livia-open (/usr/local/bin)" una sola volta per creare il symlink nel secure_path di sudo; così funzionano subito sia "sudo livia-open /etc/fstab" sia il file manager avviato con sudo.'
-                  : 'sudo tip (Debian/Ubuntu): click "Enable sudo livia-open (/usr/local/bin)" once to symlink into sudo secure_path; both "sudo livia-open /etc/fstab" and sudo-launched file managers will work immediately.'}
+                  ? 'Terminale: "livia-open file.md" (staccato) · "livia-open -f file.md" (attende chiusura con profilo isolato) · "sudo livia-open -f /etc/fstab" · EDITOR="livia-open -f". Su Debian/Ubuntu clicca "Abilita sudo livia-open" una volta sola.'
+                  : 'Terminal: "livia-open file.md" (detached) · "livia-open -f file.md" (waits until closed with isolated profile) · "sudo livia-open -f /etc/fstab" · EDITOR="livia-open -f". On Debian/Ubuntu click "Enable sudo livia-open" once.'}
               </p>
             </div>
           </div>

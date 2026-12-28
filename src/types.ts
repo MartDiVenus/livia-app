@@ -240,16 +240,26 @@ cp scripts/livia-open.py ~/.local/bin/livia-open
 chmod 700 ~/.local/bin/livia-open
 \`\`\`
 
-### 8.3 Terminal Launch & Full Filesystem (/mnt, /media)
+### 8.3 Terminal Launch (Detached vs Foreground \`-f\`) & Full Filesystem
 
 \`\`\`bash
+# Detached (default): opens on your main Chrome PWA profile and frees the terminal immediately
 livia-open 'file to open.md'
 livia-open /mnt/disk/notes.txt ../report.tex
+
+# Foreground / blocking (-f, --foreground, --wait): waits until all opened windows close
+livia-open -f 'file to open.md'
+livia-open --wait a.md b.md
+EDITOR="livia-open -f" crontab -e
 \`\`\`
 
 - Opens files anywhere on the filesystem (e.g. \`/mnt\`, \`/media\`) where your Linux user has permission.
 - Resolves relative paths (\`.\`, \`..\`, \`~\`), spaces, accents, and special characters (\`#\`, \`&\`, \`%\`, \`?\`).
-- Supports multiple files at once (one dedicated LiViA window per file) and detaches immediately.
+- **Foreground mode (\`-f\` / \`--foreground\` / \`--wait\`)**:
+  - Launches an isolated temporary Chrome profile (\`/tmp/livia-fg-...\`) per file so the terminal reliably stays blocked even when other Chrome windows are already open, and automatically connects the local POSIX Bridge (no manual setup needed).
+  - Waits until **all** opened windows are closed (\`:q\`, \`:q!\`, \`:wq\`, \`Alt+F4\`, or \`X\`), then cleans up temporary profiles and exits \`0\`.
+  - Pressing **\`Ctrl+C\`** in the terminal immediately releases the prompt (exit code \`130\`) while keeping LiViA open; a lightweight background reaper removes \`/tmp/livia-fg-*\` once you eventually close Chrome.
+  - *Offline note*: default \`livia-open\` uses your main Chrome PWA offline cache; \`-f\` uses a fresh temporary profile (remote \`https://\` needs network, or set \`LIVIA_ORIGIN=http://localhost:3000\` for local offline use).
 - Optional environment variables: \`LIVIA_ORIGIN\`, \`LIVIA_BRIDGE_PORT\` (default \`41937\`), \`LIVIA_BROWSER\`, \`LIVIA_SUDO_TIMEOUT\` (default \`14400\`s).
 - If your shell reports \`livia-open: command not found\`, add \`export PATH="$HOME/.local/bin:$PATH"\` to \`~/.bashrc\` or \`~/.profile\`.
 
@@ -263,13 +273,13 @@ sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
 
 *(Also available as a 1-click copy button inside **POSIX / ID**.)*
 
-**Step 2 — Works seamlessly in both ways:**
+**Step 2 — Works seamlessly in both ways (detached or blocking \`-f\`):**
 
 1. **From terminal**:
    \`\`\`bash
    sudo livia-open '/etc/fstab'
-   sudo livia-open '/mnt/protected/config.conf'
-   livia-open --sudo '/etc/fstab'
+   sudo livia-open -f '/etc/fstab'           # waits until closed & root sync completes
+   livia-open -f --sudo '/etc/fstab'
    \`\`\`
 2. **From a file manager launched with \`sudo\`** (e.g. \`sudo my-file-manager\`):
    - Simply press your open key on any root-owned file: \`livia-open\` automatically inherits the file manager's \`sudo\` privileges!
@@ -277,7 +287,7 @@ sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
 **Security model (\`sudoedit\` live-sync):**
 - Chrome/Chromium and \`livia-bridge.py\` **never** run as \`root\` — they always stay on your normal desktop user and PWA profile.
 - An amber **\`SUDO\`** badge appears in LiViA's top bar with the real target path.
-- Every \`:w\` is live-synced immediately to the original root file preserving owner, group, and permissions (even on \`/mnt\` drives).
+- Every \`:w\` is live-synced immediately to the original root file preserving owner, group, and permissions (even on \`/mnt\` drives); in \`-f\` mode, \`livia-open\` waits for the final root sync before exiting.
 - Temporary staging files in \`/tmp\` are automatically removed when closing the window or switching files.
 
 ### 8.5 File Manager Integration ([apri] & {})
@@ -744,16 +754,26 @@ cp scripts/livia-open.py ~/.local/bin/livia-open
 chmod 700 ~/.local/bin/livia-open
 \`\`\`
 
-### 8.3 Avvio da Terminale & Intero Filesystem (/mnt, /media)
+### 8.3 Avvio da Terminale (Staccato vs Foreground \`-f\`) & Intero Filesystem
 
 \`\`\`bash
+# Staccato (default): apre sul profilo Chrome PWA principale e libera subito il terminale
 livia-open 'file da aprire.md'
 livia-open /mnt/disco/appunti.txt ../relazione.tex
+
+# Foreground / bloccante (-f, --foreground, --wait): attende la chiusura di tutte le finestre
+livia-open -f 'file da aprire.md'
+livia-open --wait a.md b.md
+EDITOR="livia-open -f" crontab -e
 \`\`\`
 
 - Apre file ovunque nel filesystem (es. \`/mnt\`, \`/media\`) purché il tuo utente Linux abbia i permessi di lettura/scrittura.
 - Risolve automaticamente percorsi relativi (\`.\`, \`..\`, \`~\`), spazi, accenti e caratteri speciali (\`#\`, \`&\`, \`%\`, \`?\`).
-- Accetta più file sulla stessa riga (una finestra LiViA dedicata per file) e libera subito il terminale.
+- **Modalità foreground (\`-f\` / \`--foreground\` / \`--wait\`)**:
+  - Avvia un profilo Chrome temporaneo isolato (\`/tmp/livia-fg-...\`) per ogni file così il terminale resta davvero in attesa anche con altre finestre Chrome già aperte, e collega in automatico il POSIX Bridge locale senza configurazioni manuali.
+  - Attende la chiusura di **tutte** le finestre aperte (\`:q\`, \`:q!\`, \`:wq\`, \`Alt+F4\` o \`X\`), rimuove i profili temporanei ed esce con codice \`0\`.
+  - Premendo **\`Ctrl+C\`** nel terminale, il prompt si libera subito (codice \`130\`) lasciando LiViA aperta; un processo leggero in background pulirà \`/tmp/livia-fg-*\` appena chiuderai Chrome.
+  - *Nota offline*: l'avvio normale \`livia-open\` usa la cache PWA offline del profilo Chrome principale; \`-f\` usa un profilo temporaneo pulito (per origine \`https://\` remota serve rete, oppure \`LIVIA_ORIGIN=http://localhost:3000\` per uso offline locale).
 - Variabili opzionali: \`LIVIA_ORIGIN\`, \`LIVIA_BRIDGE_PORT\` (default \`41937\`), \`LIVIA_BROWSER\`, \`LIVIA_SUDO_TIMEOUT\` (default \`14400\`s).
 - Se la shell risponde \`livia-open: command not found\`, aggiungi \`export PATH="$HOME/.local/bin:$PATH"\` in \`~/.bashrc\` o \`~/.profile\`.
 
@@ -767,13 +787,13 @@ sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
 
 *(Disponibile anche con 1 clic in **POSIX / ID → Abilita sudo livia-open**.)*
 
-**Passaggio 2 — Funziona automaticamente in entrambi i modi:**
+**Passaggio 2 — Funziona automaticamente in entrambi i modi (staccato o bloccante \`-f\`):**
 
 1. **Da terminale**:
    \`\`\`bash
    sudo livia-open '/etc/fstab'
-   sudo livia-open '/mnt/protetto/config.conf'
-   livia-open --sudo '/etc/fstab'
+   sudo livia-open -f '/etc/fstab'           # attende chiusura e flush finale root
+   livia-open -f --sudo '/etc/fstab'
    \`\`\`
 2. **Avviando il tuo file manager con \`sudo\`** (es. \`sudo mio-file-manager\`):
    - Apri normalmente il file protetto: \`livia-open\` eredita automaticamente i privilegi \`sudo\` del file manager!
@@ -781,7 +801,7 @@ sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
 **Modello di sicurezza (\`sudoedit\` con sincronizzazione live):**
 - Chrome/Chromium e \`livia-bridge.py\` **non girano mai come \`root\`**: restano sempre sull'utente desktop normale col tuo profilo PWA di LiViA.
 - Nella barra in alto compare il badge ambra **\`SUDO\`** con il percorso reale del file di sistema aperto.
-- Ogni \`:w\` in LiViA viene sincronizzato subito sul file originale come \`root\` preservando proprietario, gruppo e permessi (anche su dischi \`/mnt\`).
+- Ogni \`:w\` in LiViA viene sincronizzato subito sul file originale come \`root\` preservando proprietario, gruppo e permessi (anche su dischi \`/mnt\`); con \`-f\`, \`livia-open\` attende la sincronizzazione finale su disco prima di restituire il prompt.
 - Chiudendo la finestra o cambiando file, la cartella temporanea in \`/tmp\` viene rimossa automaticamente.
 
 ### 8.5 Integrazione File Manager ([apri] & {})

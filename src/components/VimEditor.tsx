@@ -49,7 +49,7 @@ import {
   withAuthorizedVimExecution,
   yankCurrentLineAndSync,
 } from '../lib/mobileVimEngine';
-import { Code, Sparkles, ListTree, Eye, Edit3, ZoomIn, ZoomOut, Check, X, FileText, Keyboard, Terminal, Maximize2, Minimize2, Info, ChevronUp, Copy, Table, Image as ImageIcon, HardDrive, Cloud, FilePlus } from 'lucide-react';
+import { Code, Sparkles, ListTree, Eye, Edit3, ZoomIn, ZoomOut, Check, X, FileText, Keyboard, Terminal, Maximize2, Minimize2, Info, ChevronUp, Copy, Table, Image as ImageIcon, HardDrive, Cloud, FilePlus, Link2, Unlink2 } from 'lucide-react';
 import { renderRichPreviewContent } from '../utils/previewRenderer';
 import { AiAssistantModal } from './AiAssistantModal';
 import { Panel, Group as PanelGroup, Separator as PanelResizeHandle } from 'react-resizable-panels';
@@ -301,6 +301,8 @@ export function VimEditor({
           selection: { anchor: linePos, head: linePos },
           effects: EditorView.scrollIntoView(linePos, { y: 'center' })
         });
+        activeSyncSourceRef.current = 'editor';
+        setActiveSyncSource('editor');
         setCursorPos({ line: targetLineNum, col: 1 });
         onCursorChangeRef.current?.(targetLineNum, 1);
         focusEditorAppropriately(view);
@@ -766,6 +768,25 @@ export function VimEditor({
   const [showPreview, setShowPreview] = useState(false);
   const [showToc, setShowToc] = useState(true);
   const [isPreviewFullScreen, setIsPreviewFullScreen] = useState(false);
+  const [previewSyncEnabled, setPreviewSyncEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('livia_preview_sync_enabled');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [activeSyncSource, setActiveSyncSource] = useState<'editor' | 'preview'>('editor');
+  const activeSyncSourceRef = useRef<'editor' | 'preview'>('editor');
+  const [previewVisibleLine, setPreviewVisibleLine] = useState(1);
+  const [frozenOutlineLine, setFrozenOutlineLine] = useState(1);
+
+  const previewScrollRef = useRef<HTMLDivElement>(null);
+  const programmaticPreviewScrollUntilRef = useRef<number>(0);
+  const previewScrollRafRef = useRef<number | null>(null);
+  const editorToPreviewTimerRef = useRef<number | null>(null);
+  const wasShowPreviewRef = useRef<boolean>(false);
+
   const [isMasterCopied, setIsMasterCopied] = useState(false);
 
   const handleMasterCopy = () => {
@@ -783,27 +804,317 @@ export function VimEditor({
   const lastCursorRef = useRef({ line: 1, col: 1 });
   const cursorRafRef = useRef<number | null>(null);
 
-  // Debounced + deferred content for Markdown preview & TOC (keeps editor typing instant on 66 KB+ docs)
+  // Persist preview sync preference
+  useEffect(() => {
+    try {
+      localStorage.setItem('livia_preview_sync_enabled', String(previewSyncEnabled));
+    } catch {}
+  }, [previewSyncEnabled]);
+
+  // Debounced + deferred content for Markdown preview (keeps editor typing instant on 66 KB+ docs)
   const [debouncedPreviewContent, setDebouncedPreviewContent] = useState(content);
+  // Fast content stream for lightweight Markdown Outline (updates headings live while writing)
+  const [tocContent, setTocContent] = useState(content);
   const lastPreviewSessionRef = useRef(fileSessionId);
   useEffect(() => {
     const sessionChanged = lastPreviewSessionRef.current !== fileSessionId;
     if (sessionChanged) {
       lastPreviewSessionRef.current = fileSessionId;
       setDebouncedPreviewContent(content);
+      setTocContent(content);
+      activeSyncSourceRef.current = 'editor';
+      setActiveSyncSource('editor');
+      setPreviewVisibleLine(1);
+      setFrozenOutlineLine(1);
+      if (previewScrollRef.current) {
+        programmaticPreviewScrollUntilRef.current = performance.now() + 250;
+        previewScrollRef.current.scrollTo({ top: 0, behavior: 'auto' });
+      }
       return;
     }
     if (!showPreview && !showToc) return;
     if (content.length <= 12000) {
       setDebouncedPreviewContent(content);
+    } else {
+      const timer = setTimeout(() => {
+        setDebouncedPreviewContent(content);
+      }, 180);
+      return () => clearTimeout(timer);
+    }
+  }, [content, showPreview, showToc, fileSessionId]);
+
+  useEffect(() => {
+    if (!showPreview || format !== 'md' || !showToc) return;
+    if (content.length <= 40000) {
+      setTocContent(content);
       return;
     }
     const timer = setTimeout(() => {
-      setDebouncedPreviewContent(content);
-    }, 180);
+      setTocContent(content);
+    }, 80);
     return () => clearTimeout(timer);
-  }, [content, showPreview, showToc, fileSessionId]);
+  }, [content, showPreview, showToc, format]);
+
   const deferredPreviewContent = useDeferredValue(debouncedPreviewContent);
+
+  // Zoom-safe helper to scroll the formatted Markdown preview container to a 1-based source line or heading ID
+  const scrollPreviewToSourceLine = useCallback(
+    (
+      targetLine: number,
+      options?: { behavior?: ScrollBehavior; preferHeadingId?: string; force?: boolean }
+    ) => {
+      const container = previewScrollRef.current;
+      if (!container) return;
+
+      const behavior: ScrollBehavior = options?.behavior ?? 'smooth';
+      const containerRect = container.getBoundingClientRect();
+      if (containerRect.height <= 0) return;
+
+      const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      let nextScrollTop: number | null = null;
+
+      if (options?.preferHeadingId) {
+        const headingEl = container.querySelector(
+          `#${CSS.escape(options.preferHeadingId)}`
+        ) as HTMLElement | null;
+        if (headingEl) {
+          const elTop = headingEl.getBoundingClientRect().top - containerRect.top + container.scrollTop;
+          nextScrollTop = Math.max(0, Math.min(maxScrollTop, elTop - 20));
+        }
+      }
+
+      if (nextScrollTop === null) {
+        const anchors = container.querySelectorAll<HTMLElement>('[data-source-line]');
+        if (anchors.length === 0) return;
+
+        let bestEl: HTMLElement | null = null;
+        let bestLine = -1;
+        let nextEl: HTMLElement | null = null;
+        let nextLine = -1;
+
+        for (let idx = 0; idx < anchors.length; idx++) {
+          const el = anchors[idx];
+          const lineNum = Number(el.dataset.sourceLine);
+          if (!Number.isFinite(lineNum)) continue;
+          if (lineNum <= targetLine) {
+            bestEl = el;
+            bestLine = lineNum;
+          } else {
+            nextEl = el;
+            nextLine = lineNum;
+            break;
+          }
+        }
+
+        if (!bestEl) {
+          nextScrollTop = 0;
+        } else {
+          const bestTop = bestEl.getBoundingClientRect().top - containerRect.top + container.scrollTop;
+          let targetY = bestTop;
+          if (nextEl && nextLine > bestLine && targetLine > bestLine) {
+            const nextTop = nextEl.getBoundingClientRect().top - containerRect.top + container.scrollTop;
+            const fraction = Math.min(1, Math.max(0, (targetLine - bestLine) / (nextLine - bestLine)));
+            targetY = bestTop + (nextTop - bestTop) * fraction;
+          }
+          const anchorOffset = Math.min(180, Math.max(48, container.clientHeight * 0.28));
+          nextScrollTop = Math.max(0, Math.min(maxScrollTop, targetY - anchorOffset));
+        }
+      }
+
+      if (!options?.force && Math.abs(container.scrollTop - nextScrollTop) < 12) {
+        return;
+      }
+
+      programmaticPreviewScrollUntilRef.current =
+        performance.now() + (behavior === 'smooth' ? 600 : 140);
+      container.scrollTo({ top: nextScrollTop, behavior });
+    },
+    []
+  );
+
+  // Detect the currently visible Markdown heading (1-based line) inside the preview scroll container
+  const detectVisiblePreviewLine = useCallback((): number | null => {
+    const container = previewScrollRef.current;
+    if (!container) return null;
+
+    const headings = container.querySelectorAll<HTMLElement>('[id^="heading-"][data-source-line]');
+    const candidates =
+      headings.length > 0
+        ? headings
+        : container.querySelectorAll<HTMLElement>('[data-source-line]');
+    if (candidates.length === 0) return null;
+
+    // If scrolled right to the bottom, highlight the final heading/section
+    if (
+      container.scrollHeight > container.clientHeight + 24 &&
+      container.scrollTop + container.clientHeight >= container.scrollHeight - 24
+    ) {
+      const lastLine = Number(candidates[candidates.length - 1].dataset.sourceLine);
+      return Number.isFinite(lastLine) ? lastLine : null;
+    }
+
+    const containerRect = container.getBoundingClientRect();
+    const anchorY = containerRect.top + Math.min(140, Math.max(60, container.clientHeight * 0.22));
+    let activeLine = Number(candidates[0].dataset.sourceLine) || 1;
+
+    for (let idx = 0; idx < candidates.length; idx++) {
+      const el = candidates[idx];
+      const top = el.getBoundingClientRect().top;
+      if (top <= anchorY) {
+        const lineNum = Number(el.dataset.sourceLine);
+        if (Number.isFinite(lineNum)) activeLine = lineNum;
+      } else {
+        break;
+      }
+    }
+
+    return activeLine;
+  }, []);
+
+  // Scroll-spy handler for manual preview scrolling (split view & fullscreen reading mode)
+  const handlePreviewScroll = useCallback(() => {
+    if (!previewSyncEnabled || format !== 'md') return;
+    if (performance.now() < programmaticPreviewScrollUntilRef.current) return;
+
+    if (previewScrollRafRef.current !== null) return;
+    previewScrollRafRef.current = requestAnimationFrame(() => {
+      previewScrollRafRef.current = null;
+      if (performance.now() < programmaticPreviewScrollUntilRef.current) return;
+      const visibleLine = detectVisiblePreviewLine();
+      if (visibleLine !== null) {
+        if (activeSyncSourceRef.current !== 'preview') {
+          activeSyncSourceRef.current = 'preview';
+          setActiveSyncSource('preview');
+        }
+        setPreviewVisibleLine((prev) => (prev === visibleLine ? prev : visibleLine));
+      }
+    });
+  }, [previewSyncEnabled, format, detectVisiblePreviewLine]);
+
+  // Editor -> Preview scroll sync when cursor moves or text is edited in Markdown split view
+  useEffect(() => {
+    const justOpenedPreview = showPreview && !wasShowPreviewRef.current;
+    wasShowPreviewRef.current = showPreview;
+
+    if (!showPreview || format !== 'md' || !previewSyncEnabled || isPreviewFullScreen) {
+      return;
+    }
+    if (activeSyncSource !== 'editor') return;
+
+    if (editorToPreviewTimerRef.current !== null) {
+      window.clearTimeout(editorToPreviewTimerRef.current);
+      editorToPreviewTimerRef.current = null;
+    }
+
+    const delayMs = justOpenedPreview ? 0 : isInsertModeRef.current ? 105 : 30;
+    const behavior: ScrollBehavior = justOpenedPreview ? 'auto' : 'smooth';
+
+    editorToPreviewTimerRef.current = window.setTimeout(() => {
+      editorToPreviewTimerRef.current = null;
+      scrollPreviewToSourceLine(cursorPos.line, { behavior });
+    }, delayMs);
+
+    return () => {
+      if (editorToPreviewTimerRef.current !== null) {
+        window.clearTimeout(editorToPreviewTimerRef.current);
+        editorToPreviewTimerRef.current = null;
+      }
+    };
+  }, [
+    cursorPos.line,
+    showPreview,
+    isPreviewFullScreen,
+    previewSyncEnabled,
+    format,
+    activeSyncSource,
+    deferredPreviewContent,
+    scrollPreviewToSourceLine,
+  ]);
+
+  // Keep current section aligned when entering fullscreen preview
+  useEffect(() => {
+    if (!showPreview || format !== 'md' || !isPreviewFullScreen) return;
+    const targetLine = activeSyncSourceRef.current === 'preview' ? previewVisibleLine : cursorPos.line;
+    setPreviewVisibleLine(targetLine);
+    const raf = requestAnimationFrame(() => {
+      scrollPreviewToSourceLine(targetLine, { behavior: 'auto', force: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isPreviewFullScreen]);
+
+  // Track effective Outline line (freezes cleanly while sync is paused)
+  const liveOutlineLine =
+    isPreviewFullScreen || activeSyncSource === 'preview'
+      ? previewVisibleLine
+      : cursorPos.line;
+
+  useEffect(() => {
+    if (previewSyncEnabled) {
+      setFrozenOutlineLine(liveOutlineLine);
+    }
+  }, [previewSyncEnabled, liveOutlineLine]);
+
+  const effectiveOutlineLine = previewSyncEnabled ? liveOutlineLine : frozenOutlineLine;
+
+  const handleTogglePreviewSync = useCallback(() => {
+    setPreviewSyncEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        if (isPreviewFullScreen) {
+          requestAnimationFrame(() => {
+            const visibleLine = detectVisiblePreviewLine();
+            if (visibleLine !== null) {
+              activeSyncSourceRef.current = 'preview';
+              setActiveSyncSource('preview');
+              setPreviewVisibleLine(visibleLine);
+              setFrozenOutlineLine(visibleLine);
+            }
+          });
+        } else {
+          activeSyncSourceRef.current = 'editor';
+          setActiveSyncSource('editor');
+          setFrozenOutlineLine(cursorPos.line);
+          requestAnimationFrame(() => {
+            scrollPreviewToSourceLine(cursorPos.line, { behavior: 'smooth', force: true });
+          });
+        }
+      }
+      return next;
+    });
+  }, [isPreviewFullScreen, cursorPos.line, detectVisiblePreviewLine, scrollPreviewToSourceLine]);
+
+  const handleTocNavigate = useCallback(
+    (line: number, headingId: string) => {
+      setPreviewVisibleLine(line);
+      setFrozenOutlineLine(line);
+      if (!isPreviewFullScreen) {
+        activeSyncSourceRef.current = 'editor';
+        setActiveSyncSource('editor');
+        window.dispatchEvent(new CustomEvent('livia-goto-line', { detail: { line } }));
+      } else {
+        activeSyncSourceRef.current = 'preview';
+        setActiveSyncSource('preview');
+      }
+      scrollPreviewToSourceLine(line, {
+        behavior: 'smooth',
+        preferHeadingId: headingId,
+        force: true,
+      });
+    },
+    [isPreviewFullScreen, scrollPreviewToSourceLine]
+  );
+
+  // Clean up pending preview sync rAF/timers on unmount
+  useEffect(() => {
+    return () => {
+      if (previewScrollRafRef.current !== null) {
+        cancelAnimationFrame(previewScrollRafRef.current);
+      }
+      if (editorToPreviewTimerRef.current !== null) {
+        window.clearTimeout(editorToPreviewTimerRef.current);
+      }
+    };
+  }, []);
 
   // Attach dedicated Layer-1 Normal-mode command capture controller on touch devices
   useEffect(() => {
@@ -898,12 +1209,16 @@ export function VimEditor({
         const line = update.state.doc.lineAt(head);
         const col = head - line.from + 1;
         const prev = lastCursorRef.current;
-        if (prev.line !== line.number || prev.col !== col) {
+        if (prev.line !== line.number || prev.col !== col || (update.docChanged && activeSyncSourceRef.current !== 'editor')) {
           lastCursorRef.current = { line: line.number, col };
           if (cursorRafRef.current === null) {
             cursorRafRef.current = requestAnimationFrame(() => {
               cursorRafRef.current = null;
               const latest = lastCursorRef.current;
+              if (activeSyncSourceRef.current !== 'editor') {
+                activeSyncSourceRef.current = 'editor';
+                setActiveSyncSource('editor');
+              }
               setCursorPos(latest);
               onCursorChangeRef.current?.(latest.line, latest.col);
             });
@@ -1531,6 +1846,8 @@ export function VimEditor({
           selection: { anchor: linePos, head: linePos },
           effects: EditorView.scrollIntoView(linePos, { y: 'center' })
         });
+        activeSyncSourceRef.current = 'editor';
+        setActiveSyncSource('editor');
         setCursorPos({ line: targetLineNum, col: 1 });
         onCursorChangeRef.current?.(targetLineNum, 1);
         focusEditorAppropriately(view);
@@ -1629,21 +1946,51 @@ export function VimEditor({
                 </button>
               </div>
 
-              {/* Outline / TOC Toggle in Fullscreen Preview (MD only) */}
+              {/* Sync & Outline / TOC Toggles in Fullscreen Preview (MD only) */}
               {format === 'md' && (
-                <button
-                  type="button"
-                  onClick={() => setShowToc(!showToc)}
-                  className={`flex items-center gap-1.5 px-3 py-2 sm:px-2.5 sm:py-1 rounded-xl sm:rounded-lg text-sm sm:text-xs font-bold border transition-all cursor-pointer shadow-xs ${
-                    showToc
-                      ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-[#8AB4F8] dark:border-blue-900'
-                      : 'bg-white dark:bg-[#0D0F12] text-gray-600 dark:text-zinc-300 border-gray-200 dark:border-[#2D2D2D] hover:bg-gray-100 dark:hover:bg-zinc-800'
-                  }`}
-                  title={lang === 'it' ? 'Mostra/Nascondi Indice' : 'Toggle Outline'}
-                >
-                  <ListTree size={16} className="sm:size-[13px]" />
-                  <span className="hidden sm:inline">{lang === 'it' ? 'Indice' : 'Outline'}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={handleTogglePreviewSync}
+                    className={`flex items-center gap-1.5 px-3 py-2 sm:px-2.5 sm:py-1 rounded-xl sm:rounded-lg text-sm sm:text-xs font-bold border transition-all cursor-pointer shadow-xs ${
+                      previewSyncEnabled
+                        ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-[#8AB4F8] dark:border-blue-900'
+                        : 'bg-white dark:bg-[#0D0F12] text-gray-500 dark:text-zinc-400 border-gray-200 dark:border-[#2D2D2D] hover:bg-gray-100 dark:hover:bg-zinc-800'
+                    }`}
+                    title={
+                      previewSyncEnabled
+                        ? lang === 'it'
+                          ? 'Sincronizzazione Indice/Anteprima attiva (clicca per mettere in pausa)'
+                          : 'Outline/Preview sync active (click to pause)'
+                        : lang === 'it'
+                          ? 'Sincronizzazione in pausa (clicca per riattivare)'
+                          : 'Sync paused (click to resume)'
+                    }
+                    aria-pressed={previewSyncEnabled}
+                  >
+                    {previewSyncEnabled ? (
+                      <Link2 size={16} className="sm:size-[13px]" />
+                    ) : (
+                      <Unlink2 size={16} className="sm:size-[13px]" />
+                    )}
+                    <span className="hidden sm:inline">
+                      {lang === 'it' ? 'Sync' : 'Sync'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowToc(!showToc)}
+                    className={`flex items-center gap-1.5 px-3 py-2 sm:px-2.5 sm:py-1 rounded-xl sm:rounded-lg text-sm sm:text-xs font-bold border transition-all cursor-pointer shadow-xs ${
+                      showToc
+                        ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-[#8AB4F8] dark:border-blue-900'
+                        : 'bg-white dark:bg-[#0D0F12] text-gray-600 dark:text-zinc-300 border-gray-200 dark:border-[#2D2D2D] hover:bg-gray-100 dark:hover:bg-zinc-800'
+                    }`}
+                    title={lang === 'it' ? 'Mostra/Nascondi Indice' : 'Toggle Outline'}
+                  >
+                    <ListTree size={16} className="sm:size-[13px]" />
+                    <span className="hidden sm:inline">{lang === 'it' ? 'Indice' : 'Outline'}</span>
+                  </button>
+                </>
               )}
 
               {/* Split View Toggle */}
@@ -1951,19 +2298,11 @@ export function VimEditor({
                   id="preview-panel"
                   defaultSize={previewDefaultSize}
                   minSize="25%"
-                  className={`h-full min-h-0 min-w-0 bg-gray-50 dark:bg-[#0D0F12] transition-colors duration-200 p-4 sm:p-6 overflow-y-auto leading-6 select-text ${
-                    format === 'md' || format === 'docx' || format === 'txt'
-                      ? 'font-sans text-sm'
-                      : 'font-mono text-xs'
-                  }`}
-                  style={
-                    format === 'md' || format === 'docx' || format === 'txt'
-                      ? undefined
-                      : { fontFamily: '"DejaVu Sans Mono", "Courier New", Courier, monospace' }
-                  }
+                  className="h-full min-h-0 min-w-0 overflow-hidden bg-gray-50 dark:bg-[#0D0F12] transition-colors duration-200"
                 >
+                  <div className="h-full w-full flex flex-col min-h-0 min-w-0 overflow-hidden">
                   {!isPreviewFullScreen && (
-                    <div className="flex flex-wrap justify-between items-center border-b border-gray-200 dark:border-[#2D2D2D] pb-3 mb-4 gap-2">
+                    <div className="shrink-0 flex flex-wrap justify-between items-center border-b border-gray-200 dark:border-[#2D2D2D] px-4 sm:px-6 py-3 bg-gray-50/95 dark:bg-[#0D0F12]/95 gap-2">
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-bold text-gray-700 dark:text-zinc-200 uppercase flex items-center gap-1.5 font-sans">
                           <Sparkles size={13} className="text-[#8AB4F8]" /> {lang === 'it' ? "Anteprima Formattata" : "Formatted Preview"} ({format.toUpperCase()})
@@ -1973,7 +2312,7 @@ export function VimEditor({
                         </span>
                       </div>
 
-                      {/* Preview Zoom & Fullscreen Controls */}
+                      {/* Preview Zoom, Sync, Outline & Fullscreen Controls */}
                       <div className="flex items-center gap-1.5 font-sans">
                         <div className="flex items-center gap-0.5 bg-white dark:bg-[#16181D] border border-gray-200 dark:border-[#2D2D2D] rounded-lg p-0.5 shadow-xs">
                           <button
@@ -1996,14 +2335,37 @@ export function VimEditor({
                         </div>
 
                         {format === 'md' && (
-                          <button
-                            type="button"
-                            onClick={() => setShowToc(!showToc)}
-                            className={`flex p-1.5 bg-white dark:bg-[#16181D] border border-gray-200 dark:border-[#2D2D2D] rounded-lg transition-all items-center justify-center shadow-xs cursor-pointer ${showToc ? 'text-blue-600 dark:text-[#8AB4F8] hover:bg-blue-50 dark:hover:bg-blue-900/30' : 'text-gray-600 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-zinc-800'}`}
-                            title={lang === 'it' ? "Mostra/Nascondi Indice" : "Toggle Outline"}
-                          >
-                            <ListTree size={13} />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={handleTogglePreviewSync}
+                              className={`flex p-1.5 bg-white dark:bg-[#16181D] border rounded-lg transition-all items-center justify-center shadow-xs cursor-pointer ${
+                                previewSyncEnabled
+                                  ? 'border-blue-300 dark:border-blue-800/80 text-blue-600 dark:text-[#8AB4F8] hover:bg-blue-50 dark:hover:bg-blue-900/30'
+                                  : 'border-gray-200 dark:border-[#2D2D2D] text-gray-500 hover:text-gray-900 dark:text-zinc-500 dark:hover:text-zinc-200 hover:bg-gray-100 dark:hover:bg-zinc-800'
+                              }`}
+                              title={
+                                previewSyncEnabled
+                                  ? lang === 'it'
+                                    ? 'Sincronizzazione Cursore/Anteprima/Indice attiva (clicca per mettere in pausa)'
+                                    : 'Cursor/Preview/Outline sync active (click to pause)'
+                                  : lang === 'it'
+                                    ? 'Sincronizzazione in pausa (clicca per riattivare)'
+                                    : 'Sync paused (click to resume)'
+                              }
+                              aria-pressed={previewSyncEnabled}
+                            >
+                              {previewSyncEnabled ? <Link2 size={13} /> : <Unlink2 size={13} />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowToc(!showToc)}
+                              className={`flex p-1.5 bg-white dark:bg-[#16181D] border border-gray-200 dark:border-[#2D2D2D] rounded-lg transition-all items-center justify-center shadow-xs cursor-pointer ${showToc ? 'text-blue-600 dark:text-[#8AB4F8] hover:bg-blue-50 dark:hover:bg-blue-900/30' : 'text-gray-600 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-zinc-800'}`}
+                              title={lang === 'it' ? "Mostra/Nascondi Indice" : "Toggle Outline"}
+                            >
+                              <ListTree size={13} />
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
@@ -2025,12 +2387,28 @@ export function VimEditor({
                       </div>
                     </div>
                   )}
-                  <RichPreviewPane
-                    content={deferredPreviewContent}
-                    format={format}
-                    theme={theme}
-                    previewZoom={previewZoom}
-                  />
+                  <div
+                    ref={previewScrollRef}
+                    onScroll={handlePreviewScroll}
+                    className={`flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 leading-6 select-text custom-scrollbar ${
+                      format === 'md' || format === 'docx' || format === 'txt'
+                        ? 'font-sans text-sm'
+                        : 'font-mono text-xs'
+                    }`}
+                    style={
+                      format === 'md' || format === 'docx' || format === 'txt'
+                        ? undefined
+                        : { fontFamily: '"DejaVu Sans Mono", "Courier New", Courier, monospace' }
+                    }
+                  >
+                    <RichPreviewPane
+                      content={deferredPreviewContent}
+                      format={format}
+                      theme={theme}
+                      previewZoom={previewZoom}
+                    />
+                  </div>
+                  </div>
                 </Panel>
               )}
 
@@ -2046,12 +2424,11 @@ export function VimEditor({
                     className="h-full min-h-0 min-w-0 bg-white dark:bg-[#16181D] overflow-hidden"
                   >
                     <TableOfContents
-                      content={deferredPreviewContent}
+                      content={tocContent}
                       lang={lang}
-                      activeLine={cursorPos.line}
-                      onNavigate={(line) => {
-                        window.dispatchEvent(new CustomEvent('livia-goto-line', { detail: { line } }));
-                      }}
+                      activeLine={effectiveOutlineLine}
+                      syncPaused={!previewSyncEnabled}
+                      onNavigate={handleTocNavigate}
                     />
                   </Panel>
                 </>

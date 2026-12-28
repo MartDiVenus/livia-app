@@ -203,7 +203,7 @@ import {
   detectFileFormatFromName,
   PosixResolvedFile,
 } from './utils/posixFileSystem';
-import { isLocalBridgeEnabled, pingLocalBridge, saveLocalBridgeConfig, notifySudoSessionClose } from './utils/localPosixBridge';
+import { isLocalBridgeEnabled, pingLocalBridge, saveLocalBridgeConfig, notifySudoSessionClose, bootstrapLocalBridgeFromUrlHash } from './utils/localPosixBridge';
 import { MarkdownPreview } from './components/MarkdownPreview';
 import { TableOfContents } from './components/TableOfContents';
 
@@ -2007,7 +2007,7 @@ export default function App() {
         if (hashClean.includes('=')) {
           const hp = new URLSearchParams(hashClean);
           let hashChanged = false;
-          for (const k of ['file', 'path', 'open', 'e', 'win', 'sudoTarget']) {
+          for (const k of ['file', 'path', 'open', 'e', 'win', 'sudoTarget', 'bridgePort', 'bridgeToken', 'bridgeFullFs']) {
             if (hp.has(k)) {
               hp.delete(k);
               hashChanged = true;
@@ -2055,7 +2055,13 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
+    // Bootstrap POSIX Bridge credentials passed via client-side URL hash (e.g., livia-open -f isolated profile)
+    bootstrapLocalBridgeFromUrlHash();
+
     const triggerUrlPath = (rawUrl: string) => {
+      if (rawUrl && rawUrl !== window.location.href) {
+        bootstrapLocalBridgeFromUrlHash(rawUrl);
+      }
       const targetPath = extractLaunchFilePathFromUrl(rawUrl);
       if (!targetPath) return false;
       const sudoTarget = extractSudoTargetFromUrl(rawUrl);
@@ -2089,6 +2095,7 @@ export default function App() {
     triggerUrlPath(window.location.href);
 
     const onHashChange = () => {
+      bootstrapLocalBridgeFromUrlHash();
       triggerUrlPath(window.location.href);
     };
     window.addEventListener('hashchange', onHashChange);
@@ -4195,8 +4202,8 @@ export default function App() {
                         </p>
                         <pre className="p-2 rounded-lg bg-gray-900 text-emerald-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
 {lang === 'it'
-  ? `livia-open 'file da aprire.md'\nlivia-open ./appunti.txt ../relazione.tex`
-  : `livia-open 'file to open.md'\nlivia-open ./notes.txt ../report.tex`}
+  ? `livia-open 'file da aprire.md'          # staccato\nlivia-open -f 'file da aprire.md'       # attende chiusura\nEDITOR="livia-open -f" crontab -e       # come $EDITOR`
+  : `livia-open 'file to open.md'            # detached\nlivia-open -f 'file to open.md'         # wait until closed\nEDITOR="livia-open -f" crontab -e       # as $EDITOR`}
                         </pre>
                         <pre className="mt-1.5 p-2 rounded-lg bg-gray-900 text-teal-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
 {`[apri]\nmd   = livia-open {}\ntxt  = livia-open {}\ntex  = livia-open {}\ndocx = livia-open {}`}
@@ -4204,13 +4211,13 @@ export default function App() {
                         <ul className="space-y-1 list-disc pl-4 mt-1.5 leading-snug">
                           <li>
                             {lang === 'it'
-                              ? 'Gestisce percorsi relativi, spazi e caratteri speciali (#, &, %, ?); ogni file apre una finestra LiViA dedicata e libera subito il terminale.'
-                              : 'Handles relative paths, spaces, and special chars (#, &, %, ?); each file opens a dedicated LiViA window and detaches immediately.'}
+                              ? 'Di default libera subito il terminale; con -f (alias --foreground / --wait) avvia un profilo Chrome temporaneo isolato con Bridge auto-collegato e resta in attesa finché tutte le finestre aperte non vengono chiuse (:q, :q!, :wq, Alt+F4). Premendo Ctrl+C il terminale si libera subito lasciando LiViA aperta (pulizia /tmp automatica alla chiusura).'
+                              : 'Detaches by default; with -f (aliases --foreground / --wait) launches an isolated temporary Chrome profile with auto-connected Bridge and waits until all opened windows close (:q, :q!, :wq, Alt+F4). Pressing Ctrl+C releases the terminal immediately while keeping LiViA open (auto-cleans /tmp on exit).'}
                           </li>
                           <li>
                             {lang === 'it'
-                              ? 'Variabili opzionali: LIVIA_ORIGIN, LIVIA_BRIDGE_PORT, LIVIA_BROWSER. Supporta anche ?file=/percorso e PWA "Apri con".'
-                              : 'Optional env vars: LIVIA_ORIGIN, LIVIA_BRIDGE_PORT, LIVIA_BROWSER. Also supports ?file=/path and PWA "Open with".'}
+                              ? 'Compatibile con sudo livia-open -f e file multipli. Variabili opzionali: LIVIA_ORIGIN, LIVIA_BRIDGE_PORT, LIVIA_BROWSER.'
+                              : 'Compatible with sudo livia-open -f and multiple files. Optional env vars: LIVIA_ORIGIN, LIVIA_BRIDGE_PORT, LIVIA_BROWSER.'}
                           </li>
                         </ul>
                       </div>

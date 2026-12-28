@@ -473,6 +473,7 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
     };
 
     let i = 0;
+    let codeBlockStartLine = 1;
     while (i < lines.length) {
       const line = lines[i];
 
@@ -489,7 +490,7 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
         if (inCodeBlock && marker === codeBlockFence) {
           inCodeBlock = false;
           elements.push(
-            <div key={`code-${i}`} className="my-4 rounded-xl overflow-hidden border border-gray-200 dark:border-zinc-800 bg-[#1E2127] text-[#ABB2BF] text-xs font-mono p-3.5 relative group shadow-xs">
+            <div key={`code-${i}`} data-source-line={codeBlockStartLine} className="my-4 rounded-xl overflow-hidden border border-gray-200 dark:border-zinc-800 bg-[#1E2127] text-[#ABB2BF] text-xs font-mono p-3.5 relative group shadow-xs">
               <div className="text-[10px] uppercase text-zinc-400 font-bold mb-2 border-b border-zinc-800 pb-1.5 flex justify-between items-center">
                 <span>{codeBlockLang || 'code'}</span>
                 <CopyButton text={codeBuffer.join('\n')} />
@@ -502,6 +503,7 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
           continue;
         } else if (!inCodeBlock) {
           inCodeBlock = true;
+          codeBlockStartLine = i + 1;
           codeBlockFence = marker;
           codeBlockLang = fenceMatch[2].trim();
           codeBuffer = [];
@@ -550,12 +552,14 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
         const paddedHeader = [...headerCells];
         while (paddedHeader.length < colCount) paddedHeader.push('');
 
+        const tableStartLine = i + 1;
         const tableKey = `table-${i}`;
         i = j;
 
         elements.push(
           <div
             key={tableKey}
+            data-source-line={tableStartLine}
             className="my-5 overflow-x-auto rounded-xl border border-gray-200 dark:border-zinc-700/80 shadow-xs bg-white dark:bg-[#12151B]"
           >
             <table className="w-full border-collapse font-sans text-[13px] leading-relaxed tabular-nums">
@@ -600,39 +604,40 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
         const level = headingMatch[1].length;
         const headingText = headingMatch[2].replace(/\s+#+\s*$/, '');
         const headingId = `heading-${i}`;
+        const sourceLine = i + 1;
         if (level === 1) {
           elements.push(
-            <h1 key={i} id={headingId} className="text-2xl font-bold text-blue-600 dark:text-[#8AB4F8] mt-6 mb-3 border-b border-gray-200 dark:border-zinc-800 pb-2 tracking-tight">
+            <h1 key={i} id={headingId} data-source-line={sourceLine} className="text-2xl font-bold text-blue-600 dark:text-[#8AB4F8] mt-6 mb-3 border-b border-gray-200 dark:border-zinc-800 pb-2 tracking-tight">
               {parseInline(headingText)}
             </h1>
           );
         } else if (level === 2) {
           elements.push(
-            <h2 key={i} id={headingId} className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-5 mb-2.5 border-b border-gray-100 dark:border-zinc-800/70 pb-1.5 tracking-tight">
+            <h2 key={i} id={headingId} data-source-line={sourceLine} className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-5 mb-2.5 border-b border-gray-100 dark:border-zinc-800/70 pb-1.5 tracking-tight">
               {parseInline(headingText)}
             </h2>
           );
         } else if (level === 3) {
           elements.push(
-            <h3 key={i} id={headingId} className="text-lg font-bold text-purple-600 dark:text-purple-400 mt-4 mb-2 tracking-tight">
+            <h3 key={i} id={headingId} data-source-line={sourceLine} className="text-lg font-bold text-purple-600 dark:text-purple-400 mt-4 mb-2 tracking-tight">
               {parseInline(headingText)}
             </h3>
           );
         } else if (level === 4) {
           elements.push(
-            <h4 key={i} id={headingId} className="text-base font-bold text-gray-800 dark:text-zinc-100 mt-3.5 mb-1.5">
+            <h4 key={i} id={headingId} data-source-line={sourceLine} className="text-base font-bold text-gray-800 dark:text-zinc-100 mt-3.5 mb-1.5">
               {parseInline(headingText)}
             </h4>
           );
         } else if (level === 5) {
           elements.push(
-            <h5 key={i} id={headingId} className="text-sm font-bold text-gray-700 dark:text-zinc-200 mt-3 mb-1">
+            <h5 key={i} id={headingId} data-source-line={sourceLine} className="text-sm font-bold text-gray-700 dark:text-zinc-200 mt-3 mb-1">
               {parseInline(headingText)}
             </h5>
           );
         } else {
           elements.push(
-            <h6 key={i} id={headingId} className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-zinc-400 mt-3 mb-1">
+            <h6 key={i} id={headingId} data-source-line={sourceLine} className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-zinc-400 mt-3 mb-1">
               {parseInline(headingText)}
             </h6>
           );
@@ -652,13 +657,14 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
         elements.push(
           <blockquote
             key={`quote-${quoteStart}`}
+            data-source-line={quoteStart + 1}
             className="border-l-4 border-blue-500 bg-blue-50/50 dark:bg-blue-950/20 px-4 py-2.5 my-3 rounded-r-lg text-gray-700 dark:text-zinc-300 italic text-[13px] leading-relaxed space-y-1"
           >
             {quoteLines.map((qLine, qIdx) =>
               qLine.trim() === '' ? (
                 <div key={qIdx} className="h-1.5" />
               ) : (
-                <p key={qIdx}>{parseInline(qLine)}</p>
+                <p key={qIdx} data-source-line={quoteStart + 1 + qIdx}>{parseInline(qLine)}</p>
               )
             )}
           </blockquote>
@@ -685,6 +691,7 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
             items.push(
               <li
                 key={i}
+                data-source-line={i + 1}
                 className={`${marginClasses[level]} list-none my-1 text-gray-800 dark:text-zinc-200 text-[13.5px] leading-relaxed flex items-start gap-2`}
               >
                 <input
@@ -702,6 +709,7 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
             items.push(
               <li
                 key={i}
+                data-source-line={i + 1}
                 className={`${marginClasses[level]} ${bulletStyles[level % 3]} my-1 text-gray-800 dark:text-zinc-200 text-[13.5px] leading-relaxed`}
               >
                 {parseInline(rawItem)}
@@ -733,6 +741,7 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
           items.push(
             <li
               key={i}
+              data-source-line={i + 1}
               className={`${marginClasses[level]} list-decimal my-1 text-gray-800 dark:text-zinc-200 text-[13.5px] leading-relaxed`}
             >
               {parseInline(m[3])}
@@ -750,7 +759,7 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
 
       // Horizontal Rule
       if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) {
-        elements.push(<hr key={i} className="my-5 border-gray-200 dark:border-zinc-800" />);
+        elements.push(<hr key={i} data-source-line={i + 1} className="my-5 border-gray-200 dark:border-zinc-800" />);
         i++;
         continue;
       }
@@ -760,7 +769,7 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
         elements.push(<div key={i} className="h-2.5" />);
       } else {
         elements.push(
-          <p key={i} className="my-2 text-gray-800 dark:text-zinc-200 text-[13.5px] leading-relaxed">
+          <p key={i} data-source-line={i + 1} className="my-2 text-gray-800 dark:text-zinc-200 text-[13.5px] leading-relaxed">
             {parseInline(line)}
           </p>
         );
@@ -771,7 +780,7 @@ export function renderRichPreviewContent(content: string, format: FileFormat, _t
     // Flush unclosed fenced code block gracefully
     if (inCodeBlock && codeBuffer.length > 0) {
       elements.push(
-        <div key="code-eof" className="my-4 rounded-xl overflow-hidden border border-gray-200 dark:border-zinc-800 bg-[#1E2127] text-[#ABB2BF] text-xs font-mono p-3.5 relative group shadow-xs">
+        <div key="code-eof" data-source-line={codeBlockStartLine} className="my-4 rounded-xl overflow-hidden border border-gray-200 dark:border-zinc-800 bg-[#1E2127] text-[#ABB2BF] text-xs font-mono p-3.5 relative group shadow-xs">
           <div className="text-[10px] uppercase text-zinc-400 font-bold mb-2 border-b border-zinc-800 pb-1.5 flex justify-between items-center">
             <span>{codeBlockLang || 'code'}</span>
             <CopyButton text={codeBuffer.join('\n')} />
