@@ -91,6 +91,23 @@ import {
   DriveFile
 } from './utils/googleDrive';
 
+import {
+  PlatformMode,
+  MobileOpenTab,
+  MobileTabDraft,
+  MobileTabSource,
+  detectPlatformMode,
+  createMobileTab,
+  syncActiveTabDraft,
+  markMobileTabSaved,
+  openOrActivateMobileTab,
+  switchToMobileTab,
+  closeMobileTabById,
+  cycleMobileTab,
+  isMobileTabDirty,
+  getDirtyMobileTabs,
+} from './utils/mobileTabs';
+
 interface LvaConfig {
   showLineNumbers: boolean;
   wordWrap: boolean;
@@ -103,12 +120,7 @@ interface LvaConfig {
 }
 
 export function checkIsMobile(): boolean {
-  if (typeof window === 'undefined') return false;
-  const userAgent = navigator.userAgent || navigator.vendor || (window as any).opera || '';
-  const isMobileUA = /Mobi|Android|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(userAgent);
-  const isSmallScreen = window.innerWidth < 768;
-  const isTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
-  return isMobileUA || (isSmallScreen && isTouch) || isSmallScreen;
+  return detectPlatformMode() === 'mobile';
 }
 
 function parseLvarc(content: string, isMobileOverride?: boolean): LvaConfig {
@@ -579,6 +591,10 @@ export default function App() {
 
   // Snapshot the cleanly loaded buffer content on every file switch so :q accurately detects unsaved edits
   useEffect(() => {
+    if (isRestoringMobileTabRef.current) {
+      isRestoringMobileTabRef.current = false;
+      return;
+    }
     lastSavedSnapshotRef.current = { filename, content };
   }, [fileSessionId]);
 
@@ -949,6 +965,617 @@ export default function App() {
     }, 3500);
   };
 
+  // =========================================================================
+  // EXPLICIT PLATFORM SEPARATION: Desktop (Single-Window) vs Mobile (Multi-Tab)
+  // =========================================================================
+  const [platformMode, setPlatformMode] = useState<PlatformMode>(() => detectPlatformMode());
+  const isMobilePlatform = platformMode === 'mobile';
+  const isMobilePlatformRef = useRef<boolean>(isMobilePlatform);
+  isMobilePlatformRef.current = isMobilePlatform;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePlatformResize = () => {
+      setPlatformMode(detectPlatformMode());
+    };
+    window.addEventListener('resize', handlePlatformResize);
+    window.addEventListener('orientationchange', handlePlatformResize);
+    return () => {
+      window.removeEventListener('resize', handlePlatformResize);
+      window.removeEventListener('orientationchange', handlePlatformResize);
+    };
+  }, []);
+
+  // Sidebar container ref & focus tracking (prevents mobile keyboard from closing workspace search)
+  const sidebarContainerRef = useRef<HTMLDivElement | null>(null);
+  const [isSidebarInputFocused, setIsSidebarInputFocused] = useState<boolean>(false);
+
+  // Live refs for synchronous Vim command & Mobile Tab callbacks (zero stale closures)
+  const filenameRef = useRef<string>(filename);
+  const contentRef = useRef<string>(content);
+  const formatRef = useRef<FileFormat>(format);
+  const activeDriveFileIdRef = useRef<string | null>(activeDriveFileId);
+  const activePosixPathRef = useRef<string | null>(activePosixPath);
+  filenameRef.current = filename;
+  contentRef.current = content;
+  formatRef.current = format;
+  activeDriveFileIdRef.current = activeDriveFileId;
+  activePosixPathRef.current = activePosixPath;
+
+  const isRestoringMobileTabRef = useRef<boolean>(false);
+  const initialMobileTabRef = useRef<MobileOpenTab | null>(null);
+  if (!initialMobileTabRef.current) {
+    initialMobileTabRef.current = createMobileTab({
+      filename,
+      format,
+      content,
+      savedContent: content,
+      driveFileId: activeDriveFileId,
+      posixPath: activePosixPath,
+    });
+  }
+
+  const [mobileTabs, setMobileTabs] = useState<MobileOpenTab[]>(() =>
+    initialMobileTabRef.current ? [initialMobileTabRef.current] : []
+  );
+  const [activeMobileTabId, setActiveMobileTabId] = useState<string | null>(
+    () => initialMobileTabRef.current?.id || null
+  );
+  const mobileTabsRef = useRef<MobileOpenTab[]>(mobileTabs);
+  const activeMobileTabIdRef = useRef<string | null>(activeMobileTabId);
+  mobileTabsRef.current = mobileTabs;
+  activeMobileTabIdRef.current = activeMobileTabId;
+
+  // Keep active mobile tab's live draft synchronized as the user edits, renames, or switches format
+  useEffect(() => {
+    if (!isMobilePlatform) return;
+    setMobileTabs((prev) => {
+      const currentId = activeMobileTabIdRef.current;
+      if (prev.length === 0 && filename.trim() !== '') {
+        const bootTab = createMobileTab({
+          filename,
+          format,
+          content,
+          savedContent: lastSavedSnapshotRef.current?.filename === filename
+            ? lastSavedSnapshotRef.current.content
+            : content,
+          driveFileId: activeDriveFileId,
+          posixPath: activePosixPath,
+        });
+        activeMobileTabIdRef.current = bootTab.id;
+        setActiveMobileTabId(bootTab.id);
+        mobileTabsRef.current = [bootTab];
+        return [bootTab];
+      }
+      const next = syncActiveTabDraft(prev, currentId, {
+        filename,
+        format,
+        content,
+        driveFileId: activeDriveFileId,
+        posixPath: activePosixPath,
+      });
+      mobileTabsRef.current = next;
+      return next;
+    });
+  }, [isMobilePlatform, content, filename, format, activeDriveFileId, activePosixPath]);
+
+  // Safety sync when a buffer loads outside openBuffer (e.g. URL ?file= launch or legacy migration)
+  useEffect(() => {
+    if (!isMobilePlatformRef.current) return;
+    if (isRestoringMobileTabRef.current) return;
+    if (!filename.trim()) return;
+    const currentTabs = mobileTabsRef.current;
+    const activeTab = currentTabs.find((t) => t.id === activeMobileTabIdRef.current);
+    const sameActive =
+      activeTab &&
+      activeTab.filename.toLowerCase() === filename.toLowerCase() &&
+      activeTab.driveFileId === activeDriveFileId &&
+      activeTab.posixPath === activePosixPath;
+    if (sameActive) return;
+
+    const result = openOrActivateMobileTab(
+      currentTabs,
+      activeMobileTabIdRef.current,
+      null,
+      {
+        filename,
+        format,
+        content,
+        savedContent: content,
+        driveFileId: activeDriveFileId,
+        posixPath: activePosixPath,
+      }
+    );
+    mobileTabsRef.current = result.tabs;
+    activeMobileTabIdRef.current = result.activeTabId;
+    setMobileTabs(result.tabs);
+    setActiveMobileTabId(result.activeTabId);
+  }, [fileSessionId]);
+
+  const applyRestoredMobileTab = useCallback((target: MobileOpenTab) => {
+    isRestoringMobileTabRef.current = true;
+    lastSavedSnapshotRef.current = {
+      filename: target.filename,
+      content: target.savedContent,
+    };
+    setContent(target.content);
+    setFilename(target.filename);
+    setFormat(target.format);
+    setActiveDriveFileId(target.driveFileId);
+    setActivePosixPath(target.posixPath);
+    setFileSessionId((prev) => prev + 1);
+  }, []);
+
+  /**
+   * Unified file opener enforcing strict Desktop vs Mobile separation:
+   * - Mobile: preserves live draft of current tab and opens/activates a tab in the multi-tab session.
+   * - Desktop: replaces the single window buffer directly (no mobile tab stack).
+   */
+  const openBuffer = useCallback(
+    (incoming: {
+      filename: string;
+      content: string;
+      format: FileFormat;
+      source?: MobileTabSource;
+      driveFileId?: string | null;
+      posixPath?: string | null;
+      preserveDraftIfExists?: boolean;
+    }) => {
+      const cleanIncoming = sanitizeText(incoming.content);
+      const nextDriveId = incoming.driveFileId !== undefined ? incoming.driveFileId : null;
+      const nextPosixPath = incoming.posixPath !== undefined ? incoming.posixPath : null;
+
+      if (isMobilePlatformRef.current) {
+        const currentDraft: MobileTabDraft | null = filenameRef.current.trim()
+          ? {
+              filename: filenameRef.current,
+              format: formatRef.current,
+              content: contentRef.current,
+              driveFileId: activeDriveFileIdRef.current,
+              posixPath: activePosixPathRef.current,
+            }
+          : null;
+
+        const res = openOrActivateMobileTab(
+          mobileTabsRef.current,
+          activeMobileTabIdRef.current,
+          currentDraft,
+          {
+            filename: incoming.filename,
+            format: incoming.format,
+            content: cleanIncoming,
+            savedContent: cleanIncoming,
+            source: incoming.source,
+            driveFileId: nextDriveId,
+            posixPath: nextPosixPath,
+            preserveDraftIfExists: incoming.preserveDraftIfExists,
+          }
+        );
+
+        mobileTabsRef.current = res.tabs;
+        activeMobileTabIdRef.current = res.activeTabId;
+        setMobileTabs(res.tabs);
+        setActiveMobileTabId(res.activeTabId);
+        applyRestoredMobileTab(res.activeTab);
+        return res.activeTab;
+      }
+
+      // Desktop single-window mode
+      setContent(cleanIncoming);
+      setFilename(incoming.filename);
+      setFormat(incoming.format);
+      setActiveDriveFileId(nextDriveId);
+      setActivePosixPath(nextPosixPath);
+      setFileSessionId((prev) => prev + 1);
+      return null;
+    },
+    [applyRestoredMobileTab]
+  );
+
+  // Shared clean window-close sequence (used on Desktop :q and Mobile last-tab :q / :q all / :qa / :wqa)
+  const closeLiviaWindow = useCallback(
+    (options?: { afterWrite?: boolean }) => {
+      const stagingToClose = activeSudoStagingRef.current;
+      const closeDelayMs = stagingToClose && options?.afterWrite ? 420 : 40;
+
+      window.setTimeout(() => {
+        if (stagingToClose) {
+          activeSudoStagingRef.current = null;
+          setActiveSudoTarget(null);
+          void notifySudoSessionClose(stagingToClose);
+        }
+
+        try {
+          window.close();
+        } catch {}
+
+        // If browser security blocked window.close() (regular manually-opened browser tab),
+        // fall back cleanly by clearing the buffer and reminding how to close.
+        window.setTimeout(() => {
+          if (!window.closed) {
+            mobileTabsRef.current = [];
+            activeMobileTabIdRef.current = null;
+            setMobileTabs([]);
+            setActiveMobileTabId(null);
+            setFilename('');
+            setContent('');
+            setFormat('txt');
+            setActivePosixPath(null);
+            setActiveDriveFileId(null);
+            setFileSessionId((prev) => prev + 1);
+            showToast(
+              isMobilePlatformRef.current
+                ? lang === 'it'
+                  ? 'Tutte le schede chiuse. Puoi chiudere la scheda del browser o aprire un nuovo file.'
+                  : 'All tabs closed. You can close the browser tab or open a new file.'
+                : lang === 'it'
+                ? 'Buffer chiuso. In una scheda browser normale premi Ctrl+W o Alt+F4 per chiudere la finestra.'
+                : 'Buffer closed. In a regular browser tab press Ctrl+W or Alt+F4 to close the window.',
+              'info'
+            );
+          }
+        }, 180);
+      }, closeDelayMs);
+    },
+    [lang]
+  );
+
+  const handleSelectMobileTab = useCallback(
+    (targetTabId: string) => {
+      if (!isMobilePlatformRef.current) return;
+      if (targetTabId === activeMobileTabIdRef.current) return;
+      const currentDraft: MobileTabDraft | null = filenameRef.current.trim()
+        ? {
+            filename: filenameRef.current,
+            format: formatRef.current,
+            content: contentRef.current,
+            driveFileId: activeDriveFileIdRef.current,
+            posixPath: activePosixPathRef.current,
+          }
+        : null;
+
+      const res = switchToMobileTab(
+        mobileTabsRef.current,
+        activeMobileTabIdRef.current,
+        currentDraft,
+        targetTabId
+      );
+      if (!res.targetTab) return;
+      mobileTabsRef.current = res.tabs;
+      activeMobileTabIdRef.current = res.activeTabId;
+      setMobileTabs(res.tabs);
+      setActiveMobileTabId(res.activeTabId);
+      applyRestoredMobileTab(res.targetTab);
+    },
+    [applyRestoredMobileTab]
+  );
+
+  const handleNewMobileTab = useCallback(() => {
+    const ext: FileFormat = formatRef.current || 'txt';
+    const existingNames = new Set([
+      ...virtualFiles.map((f) => f.name.toLowerCase()),
+      ...mobileTabsRef.current.map((t) => t.filename.toLowerCase()),
+    ]);
+    const base = lang === 'it' ? 'documento' : 'document';
+    let idx = 1;
+    let candidate = `${base}_${idx}.${ext}`;
+    while (existingNames.has(candidate.toLowerCase())) {
+      idx += 1;
+      candidate = `${base}_${idx}.${ext}`;
+    }
+    setVirtualFiles((prev) => [...prev, { name: candidate, format: ext, content: '' }]);
+    openBuffer({
+      filename: candidate,
+      content: '',
+      format: ext,
+      source: 'workspace',
+    });
+    showToast(
+      lang === 'it' ? `Nuova scheda "${candidate}" aperta.` : `Opened new tab "${candidate}".`,
+      'info'
+    );
+  }, [lang, virtualFiles, openBuffer]);
+
+  const handleCloseMobileTab = useCallback(
+    (targetTabId: string, force = false): { closed: boolean; blockedDirty?: boolean } => {
+      const currentDraft: MobileTabDraft | null = filenameRef.current.trim()
+        ? {
+            filename: filenameRef.current,
+            format: formatRef.current,
+            content: contentRef.current,
+            driveFileId: activeDriveFileIdRef.current,
+            posixPath: activePosixPathRef.current,
+          }
+        : null;
+
+      const syncedTabs = syncActiveTabDraft(
+        mobileTabsRef.current,
+        activeMobileTabIdRef.current,
+        currentDraft || {}
+      );
+      const target = syncedTabs.find((t) => t.id === targetTabId);
+      if (!target) return { closed: false };
+
+      if (!force && isMobileTabDirty(target)) {
+        showToast(
+          lang === 'it'
+            ? `"${target.filename}" ha modifiche non salvate. Salva prima o conferma la chiusura.`
+            : `"${target.filename}" has unsaved changes. Save first or force close.`,
+          'error'
+        );
+        return { closed: false, blockedDirty: true };
+      }
+
+      const res = closeMobileTabById(
+        syncedTabs,
+        activeMobileTabIdRef.current,
+        null,
+        targetTabId
+      );
+
+      if (!res.nextActiveTab) {
+        mobileTabsRef.current = [];
+        activeMobileTabIdRef.current = null;
+        setMobileTabs([]);
+        setActiveMobileTabId(null);
+        closeLiviaWindow({ afterWrite: false });
+        return { closed: true };
+      }
+
+      const switchedActive = targetTabId === activeMobileTabIdRef.current;
+      mobileTabsRef.current = res.tabs;
+      activeMobileTabIdRef.current = res.nextActiveTab.id;
+      setMobileTabs(res.tabs);
+      setActiveMobileTabId(res.nextActiveTab.id);
+
+      if (switchedActive) {
+        applyRestoredMobileTab(res.nextActiveTab);
+        showToast(
+          lang === 'it'
+            ? `Chiuso "${target.filename}" — tornato a "${res.nextActiveTab.filename}".`
+            : `Closed "${target.filename}" — returned to "${res.nextActiveTab.filename}".`,
+          'info'
+        );
+      } else {
+        showToast(
+          lang === 'it' ? `Scheda "${target.filename}" chiusa.` : `Closed tab "${target.filename}".`,
+          'info'
+        );
+      }
+      return { closed: true };
+    },
+    [lang, closeLiviaWindow, applyRestoredMobileTab]
+  );
+
+  // Save an arbitrary open tab (used by :wqa on Mobile)
+  const persistTabContent = useCallback(
+    async (tab: MobileOpenTab) => {
+      const val = sanitizeText(tab.content);
+      setVirtualFiles((prev) => {
+        const exists = prev.some((f) => f.name.toLowerCase() === tab.filename.toLowerCase());
+        if (exists) {
+          return prev.map((f) =>
+            f.name.toLowerCase() === tab.filename.toLowerCase()
+              ? { ...f, content: val, format: tab.format }
+              : f
+          );
+        }
+        return [...prev, { name: tab.filename, format: tab.format, content: val }];
+      });
+
+      if (tab.driveFileId) {
+        const effectiveToken = driveToken || getAccessToken();
+        if (effectiveToken) {
+          try {
+            const driveInfo = getActiveDriveInfoForFilename(tab.filename);
+            await saveToDrive(
+              effectiveToken,
+              tab.filename,
+              val,
+              tab.driveFileId,
+              currentDriveFolderId === 'root' ? null : currentDriveFolderId,
+              driveInfo?.mimeType
+            );
+          } catch (err) {
+            console.warn('Mobile :wqa Drive write fallback to workspace:', err);
+          }
+        }
+      }
+
+      if (tab.posixPath) {
+        try {
+          await writePosixFile(tab.posixPath, val);
+        } catch (err) {
+          console.warn('Mobile :wqa POSIX write fallback to workspace:', err);
+        }
+      }
+    },
+    [driveToken, currentDriveFolderId]
+  );
+
+  // Global quit handler (:q all, :q all!, :qa, :qa!, :wqa) — cleanly separated Desktop vs Mobile
+  const handleQuitAllBuffers = useCallback(
+    async (
+      force: boolean,
+      options?: { saveAll?: boolean; liveContent?: string }
+    ): Promise<{ success: boolean; message: string }> => {
+      const liveText = options?.liveContent !== undefined ? options.liveContent : contentRef.current;
+
+      // DESKTOP MODE: single-window quit (with optional save)
+      if (!isMobilePlatformRef.current) {
+        const savedSnap = lastSavedSnapshotRef.current;
+        const currentSaved = virtualFiles.find(
+          (f) => f.name.toLowerCase() === filenameRef.current.toLowerCase()
+        );
+        const isModified =
+          savedSnap && savedSnap.filename.toLowerCase() === filenameRef.current.toLowerCase()
+            ? sanitizeText(savedSnap.content) !== sanitizeText(liveText)
+            : currentSaved
+            ? sanitizeText(currentSaved.content) !== sanitizeText(liveText)
+            : liveText.length > 0;
+
+        if (options?.saveAll) {
+          const cleanVal = sanitizeText(liveText);
+          setVirtualFiles((prev) =>
+            prev.map((f) =>
+              f.name.toLowerCase() === filenameRef.current.toLowerCase() ? { ...f, content: cleanVal } : f
+            )
+          );
+          if (activeDriveFileIdRef.current) {
+            const tok = driveToken || getAccessToken();
+            if (tok) {
+              try {
+                const driveInfo = getActiveDriveInfoForFilename(filenameRef.current);
+                await saveToDrive(
+                  tok,
+                  filenameRef.current,
+                  cleanVal,
+                  activeDriveFileIdRef.current,
+                  currentDriveFolderId === 'root' ? null : currentDriveFolderId,
+                  driveInfo?.mimeType
+                );
+              } catch {}
+            }
+          }
+          if (activePosixPathRef.current) {
+            try {
+              await writePosixFile(activePosixPathRef.current, cleanVal);
+            } catch {}
+          }
+          lastSavedSnapshotRef.current = { filename: filenameRef.current, content: cleanVal };
+          closeLiviaWindow({ afterWrite: true });
+          return {
+            success: true,
+            message: lang === 'it' ? 'Salvato — chiusura finestra...' : 'Saved — closing window...',
+          };
+        }
+
+        if (!force && isModified) {
+          return {
+            success: false,
+            message:
+              lang === 'it'
+                ? 'Errore: Modifiche non salvate (usa :qa! per scartare o :wqa per salvare e uscire)'
+                : 'Error: No write since last change (use :qa! to discard or :wqa to save and quit)',
+          };
+        }
+
+        closeLiviaWindow({ afterWrite: false });
+        return {
+          success: true,
+          message: lang === 'it' ? 'Chiusura finestra...' : 'Closing window...',
+        };
+      }
+
+      // MOBILE MODE: multi-tab global quit (:q all / :qa / :qa! / :wqa)
+      const syncedTabs = syncActiveTabDraft(mobileTabsRef.current, activeMobileTabIdRef.current, {
+        filename: filenameRef.current,
+        format: formatRef.current,
+        content: liveText,
+        driveFileId: activeDriveFileIdRef.current,
+        posixPath: activePosixPathRef.current,
+      });
+      mobileTabsRef.current = syncedTabs;
+      setMobileTabs(syncedTabs);
+
+      const dirtyTabs = getDirtyMobileTabs(syncedTabs);
+
+      if (options?.saveAll) {
+        for (const dirtyTab of dirtyTabs) {
+          await persistTabContent(dirtyTab);
+        }
+        const cleanTabs = syncedTabs.map((t) => ({ ...t, savedContent: t.content }));
+        mobileTabsRef.current = cleanTabs;
+        setMobileTabs(cleanTabs);
+        lastSavedSnapshotRef.current = { filename: filenameRef.current, content: sanitizeText(liveText) };
+        closeLiviaWindow({ afterWrite: true });
+        return {
+          success: true,
+          message:
+            lang === 'it'
+              ? `Salvate ${dirtyTabs.length || syncedTabs.length} schede — chiusura LiViA...`
+              : `Saved ${dirtyTabs.length || syncedTabs.length} tab(s) — closing LiViA...`,
+        };
+      }
+
+      if (!force && dirtyTabs.length > 0) {
+        const names = dirtyTabs
+          .slice(0, 3)
+          .map((t) => t.filename)
+          .join(', ');
+        const extra = dirtyTabs.length > 3 ? ` +${dirtyTabs.length - 3}` : '';
+        return {
+          success: false,
+          message:
+            lang === 'it'
+              ? `Modifiche non salvate in ${dirtyTabs.length} scheda/e (${names}${extra}). Usa :q all! / :qa! per forzare o :wqa per salvare tutto.`
+              : `Unsaved changes in ${dirtyTabs.length} tab(s) (${names}${extra}). Use :q all! / :qa! to discard or :wqa to save all.`,
+        };
+      }
+
+      closeLiviaWindow({ afterWrite: false });
+      return {
+        success: true,
+        message: lang === 'it' ? 'Chiusura di tutte le schede LiViA...' : 'Closing all LiViA tabs...',
+      };
+    },
+    [lang, virtualFiles, driveToken, currentDriveFolderId, persistTabContent, closeLiviaWindow]
+  );
+
+  // Buffer switcher (:bn / :bnext and :bp / :bprev) — Mobile multi-tab cycling
+  const handleCycleMobileBuffer = useCallback(
+    (direction: 'next' | 'prev', liveContent?: string): { success: boolean; message: string } => {
+      if (!isMobilePlatformRef.current) {
+        return {
+          success: false,
+          message:
+            lang === 'it'
+              ? 'Su Desktop ogni file si apre in una finestra separata (:bn/:bp è attivo nella modalità multi-scheda Mobile).'
+              : 'On Desktop each file opens in its own window (:bn/:bp is active in Mobile multi-tab mode).',
+        };
+      }
+
+      const currentDraft: MobileTabDraft | null = filenameRef.current.trim()
+        ? {
+            filename: filenameRef.current,
+            format: formatRef.current,
+            content: liveContent !== undefined ? liveContent : contentRef.current,
+            driveFileId: activeDriveFileIdRef.current,
+            posixPath: activePosixPathRef.current,
+          }
+        : null;
+
+      const res = cycleMobileTab(
+        mobileTabsRef.current,
+        activeMobileTabIdRef.current,
+        currentDraft,
+        direction
+      );
+
+      if (!res.targetTab || res.total <= 1) {
+        return {
+          success: true,
+          message:
+            lang === 'it'
+              ? `Unica scheda aperta: "${filenameRef.current}"`
+              : `Only open tab: "${filenameRef.current}"`,
+        };
+      }
+
+      mobileTabsRef.current = res.tabs;
+      activeMobileTabIdRef.current = res.targetTab.id;
+      setMobileTabs(res.tabs);
+      setActiveMobileTabId(res.targetTab.id);
+      applyRestoredMobileTab(res.targetTab);
+
+      return {
+        success: true,
+        message: `[${res.index}/${res.total}] ${res.targetTab.filename}`,
+      };
+    },
+    [lang, applyRestoredMobileTab]
+  );
+
   // Notify user cleanly when network transitions between online and offline
   useEffect(() => {
     if (prevOnlineRef.current === isOnline) return;
@@ -1294,10 +1921,11 @@ export default function App() {
     setIsLoadingDrive(true);
     try {
       const fileContent = await readFromDrive(effectiveToken, file.id, file.mimeType, file.name);
-      setContent(fileContent);
-      setFilename(file.name);
-      setActiveDriveFileId(file.id);
-      setActivePosixPath(null);
+      const ext = file.name.split('.').pop()?.toLowerCase() || 'txt';
+      const formatMap: Record<string, FileFormat> = {
+        txt: 'txt', md: 'md', docx: 'docx', json: 'json', xml: 'xml', py: 'py', kt: 'kt', js: 'js', ts: 'ts', sh: 'bash', bash: 'bash', tex: 'tex', java: 'java', c: 'c', cpp: 'cpp', ly: 'ly', lilypond: 'ly', html: 'html', htm: 'html', css: 'css', sql: 'sql', rs: 'rs', go: 'go'
+      };
+      const targetFormat: FileFormat = file.mimeType === 'application/vnd.google-apps.document' ? 'md' : (formatMap[ext] || 'txt');
 
       registerActiveDriveFile({
         fileId: file.id,
@@ -1311,15 +1939,16 @@ export default function App() {
         mimeType: file.mimeType,
         rawInput: `gdrive:${file.id}`,
       });
-      
-      const ext = file.name.split('.').pop()?.toLowerCase() || 'txt';
-      const formatMap: Record<string, FileFormat> = {
-        txt: 'txt', md: 'md', docx: 'docx', json: 'json', xml: 'xml', py: 'py', kt: 'kt', js: 'js', ts: 'ts', sh: 'bash', bash: 'bash', tex: 'tex', java: 'java', c: 'c', cpp: 'cpp', ly: 'ly', lilypond: 'ly', html: 'html', htm: 'html', css: 'css', sql: 'sql', rs: 'rs', go: 'go'
-      };
-      const targetFormat: FileFormat = file.mimeType === 'application/vnd.google-apps.document' ? 'md' : (formatMap[ext] || 'txt');
-      setFormat(targetFormat);
-      setFileSessionId(prev => prev + 1);
-      
+
+      openBuffer({
+        filename: file.name,
+        content: fileContent,
+        format: targetFormat,
+        source: 'drive',
+        driveFileId: file.id,
+        posixPath: null,
+      });
+
       // Add to virtualFiles and sync lvarc if applicable
       const isLvarcFile = file.name === '.lvarc' || file.name.endsWith('.lvarc') || file.name.endsWith('.lvarc.txt');
       const targetVirtualName = isLvarcFile ? '.lvarc' : file.name;
@@ -1440,20 +2069,19 @@ export default function App() {
     
     // Add to virtual files and open it
     const val = sanitizeText(importedContent);
+    const targetFmt: FileFormat = newName.toLowerCase().endsWith('.md') ? 'md' : 'txt';
     setVirtualFiles(prev => [...prev, {
       name: newName,
       content: val,
-      format: newName.toLowerCase().endsWith('.md') ? 'md' : 'txt'
+      format: targetFmt
     }]);
-    
-    if (filename !== newName) {
-      if (!fileHistory.includes(filename) && filename.trim() !== '') {
-        setFileHistory(prev => [...prev, filename].slice(-10));
-      }
-      setFilename(newName);
-      setFormat(newName.toLowerCase().endsWith('.md') ? 'md' : 'txt');
-    }
-    setContent(val);
+
+    openBuffer({
+      filename: newName,
+      content: val,
+      format: targetFmt,
+      source: 'local',
+    });
     showToast(lang === 'it' ? `File importato come ${newName}` : `File imported as ${newName}`, 'success');
   };
 
@@ -1619,8 +2247,24 @@ export default function App() {
       const heightDiff = Math.max(baselineHeight, currentInnerHeight) - visibleHeight;
       const keyboardDetected = isMobileScreen && heightDiff > 110;
 
+      // Never auto-close Strumenti LiViA when the mobile keyboard opened because the user
+      // tapped an input inside the sidebar (e.g. Workspace "Filtra file...", Create file, Cloud search)
+      // or a non-editor input (toolbar/modal). Only auto-hide when typing inside the Vim editor.
+      const activeEl = document.activeElement as HTMLElement | null;
+      const isFocusInsideSidebar = Boolean(
+        activeEl &&
+          (sidebarContainerRef.current?.contains(activeEl) || activeEl.closest('#livia-sidebar'))
+      );
+      const isFocusInNonEditorInput = Boolean(
+        activeEl &&
+          !activeEl.closest('.cm-editor') &&
+          (activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            activeEl.tagName === 'SELECT')
+      );
+
       setIsVisualKeyboardOpen(prev => {
-        if (keyboardDetected && !prev) {
+        if (keyboardDetected && !prev && !isFocusInsideSidebar && !isFocusInNonEditorInput) {
           setShowCheatsheet(false);
         }
         return keyboardDetected;
@@ -1645,10 +2289,17 @@ export default function App() {
     };
   }, []);
 
-  // Automatically close side/bottom tools panel on mobile when soft keyboard is toggled open
+  // Automatically close side/bottom tools panel on mobile when soft keyboard is toggled open for the editor
   useEffect(() => {
     if (isSoftKeyboardOpen && typeof window !== 'undefined' && window.innerWidth < 1024) {
-      setShowCheatsheet(false);
+      const activeEl = document.activeElement as HTMLElement | null;
+      const isFocusInsideSidebar = Boolean(
+        activeEl &&
+          (sidebarContainerRef.current?.contains(activeEl) || activeEl.closest('#livia-sidebar'))
+      );
+      if (!isFocusInsideSidebar) {
+        setShowCheatsheet(false);
+      }
     }
   }, [isSoftKeyboardOpen]);
 
@@ -1677,6 +2328,16 @@ export default function App() {
           driveInfo?.mimeType
         );
         setActiveDriveFileId(saved.id);
+        lastSavedSnapshotRef.current = { filename, content };
+        if (isMobilePlatformRef.current) {
+          setMobileTabs((prev) => {
+            const next = markMobileTabSaved(prev, activeMobileTabIdRef.current || filename, content, {
+              driveFileId: saved.id,
+            });
+            mobileTabsRef.current = next;
+            return next;
+          });
+        }
         showToast(
           lang === 'it'
             ? `File "${saved.name}" sovrascritto direttamente su Google Drive (ID: ${saved.id}).`
@@ -1691,6 +2352,16 @@ export default function App() {
       if (posixInfo?.canWriteDisk) {
         const diskRes = await writePosixFile(filename, content);
         if (diskRes.writtenToDisk) {
+          lastSavedSnapshotRef.current = { filename, content };
+          if (isMobilePlatformRef.current) {
+            setMobileTabs((prev) => {
+              const next = markMobileTabSaved(prev, activeMobileTabIdRef.current || filename, content, {
+                posixPath: diskRes.posixPath,
+              });
+              mobileTabsRef.current = next;
+              return next;
+            });
+          }
           showToast(
             lang === 'it'
               ? `File "${filename}" sovrascritto direttamente in ${diskRes.posixPath}.`
@@ -1708,6 +2379,14 @@ export default function App() {
           ? filename
           : `${filename.replace(/\.[^/.]+$/, "")}.docx`;
         await exportToDocx(effectiveName, content);
+        lastSavedSnapshotRef.current = { filename, content };
+        if (isMobilePlatformRef.current) {
+          setMobileTabs((prev) => {
+            const next = markMobileTabSaved(prev, activeMobileTabIdRef.current || filename, content);
+            mobileTabsRef.current = next;
+            return next;
+          });
+        }
         showToast(
           lang === 'it' 
             ? `File "${effectiveName}" salvato e scaricato come DOCX.` 
@@ -1720,6 +2399,14 @@ export default function App() {
       const mimeType = getMimeTypeForFilename(filename);
       const blob = new Blob([new TextEncoder().encode(content)], { type: `${mimeType};charset=utf-8` });
       downloadBlob(blob, filename);
+      lastSavedSnapshotRef.current = { filename, content };
+      if (isMobilePlatformRef.current) {
+        setMobileTabs((prev) => {
+          const next = markMobileTabSaved(prev, activeMobileTabIdRef.current || filename, content);
+          mobileTabsRef.current = next;
+          return next;
+        });
+      }
       showToast(lang === 'it' ? `File "${filename}" salvato e scaricato.` : `File "${filename}" saved and downloaded.`, 'success');
     } catch (err: any) {
       console.error('Errore durante il salvataggio del file:', err);
@@ -1749,12 +2436,14 @@ export default function App() {
         }
         return [...updatedCurr, { name: resolved.filename, format: resolved.format, content: resolved.content }];
       });
-      setContent(resolved.content);
-      setFilename(resolved.filename);
-      setFormat(resolved.format);
-      setActivePosixPath(resolved.posixPath);
-      setActiveDriveFileId(null);
-      setFileSessionId(prev => prev + 1);
+      openBuffer({
+        filename: resolved.filename,
+        content: resolved.content,
+        format: resolved.format,
+        source: 'posix',
+        posixPath: resolved.posixPath,
+        driveFileId: null,
+      });
       try {
         localStorage.setItem('livia_editor_content', resolved.content);
         localStorage.setItem('livia_editor_filename', resolved.filename);
@@ -1811,12 +2500,14 @@ export default function App() {
           }
           return [...updatedCurr, { name: resolved.filename, format: resolved.format, content: resolved.content }];
         });
-        setContent(resolved.content);
-        setFilename(resolved.filename);
-        setFormat(resolved.format);
-        setActiveDriveFileId(resolved.fileId);
-        setActivePosixPath(null);
-        setFileSessionId(prev => prev + 1);
+        openBuffer({
+          filename: resolved.filename,
+          content: resolved.content,
+          format: resolved.format,
+          source: 'drive',
+          driveFileId: resolved.fileId,
+          posixPath: null,
+        });
         showToast(
           lang === 'it'
             ? `Aperto "${resolved.filename}" da Google Drive (ID: ${resolved.fileId}).`
@@ -1891,14 +2582,16 @@ export default function App() {
       return updated;
     });
 
-    setContent(primary.content);
-    setFilename(primary.filename);
-    setFormat(primary.format);
-    setActivePosixPath(primary.posixPath);
-    setActiveDriveFileId(null);
     setPendingPosixBar(null);
     isInitialUrlLaunchPendingRef.current = false;
-    setFileSessionId((prev) => prev + 1);
+    openBuffer({
+      filename: primary.filename,
+      content: primary.content,
+      format: primary.format,
+      source: 'posix',
+      posixPath: primary.posixPath,
+      driveFileId: null,
+    });
     try {
       localStorage.setItem('livia_editor_content', primary.content);
       localStorage.setItem('livia_editor_filename', primary.filename);
@@ -2168,10 +2861,6 @@ export default function App() {
 
   // Callback when user loads raw text, code template or custom file
   const handleLoadContent = (newContent: string, newName: string, newFormat: FileFormat) => {
-    setContent(newContent);
-    setFilename(newName);
-    setFormat(newFormat);
-    setFileSessionId(prev => prev + 1);
     setVirtualFiles(prev => {
       const existing = prev.find(f => f.name === newName);
       if (existing) {
@@ -2179,6 +2868,12 @@ export default function App() {
       } else {
         return [...prev, { name: newName, format: newFormat, content: newContent }];
       }
+    });
+    openBuffer({
+      filename: newName,
+      content: newContent,
+      format: newFormat,
+      source: 'local',
     });
     showToast(`Caricato documento: ${newName}`, 'info');
   };
@@ -2275,6 +2970,13 @@ export default function App() {
         activePosixPath={activePosixPath}
         activeSudoTarget={activeSudoTarget}
         isOnline={isOnline}
+        isMobilePlatform={isMobilePlatform}
+        mobileTabs={mobileTabs}
+        activeMobileTabId={activeMobileTabId}
+        onSelectMobileTab={handleSelectMobileTab}
+        onCloseMobileTab={handleCloseMobileTab}
+        onNewMobileTab={handleNewMobileTab}
+        onQuitAllMobileTabs={(force) => handleQuitAllBuffers(Boolean(force), { saveAll: false })}
       />
 
       {/* Main Workspace Frame */}
@@ -2596,6 +3298,19 @@ export default function App() {
                 setContent(val);
                 lastSavedSnapshotRef.current = { filename: name, content: val };
               }
+              if (isMobilePlatformRef.current) {
+                setMobileTabs((prev) => {
+                  const next = markMobileTabSaved(
+                    prev,
+                    name.toLowerCase() === filename.toLowerCase()
+                      ? activeMobileTabIdRef.current || name
+                      : name,
+                    val
+                  );
+                  mobileTabsRef.current = next;
+                  return next;
+                });
+              }
               if (name === '.lvarc') {
                 reloadLvarc(val);
               }
@@ -2741,78 +3456,103 @@ export default function App() {
                 return fallbackFile ? fallbackFile.content : null;
               }
             }}
-            onCloseFileState={(force: boolean, options?: { afterWrite?: boolean }) => {
+            onCloseFileState={(force: boolean, options?: { afterWrite?: boolean; liveContent?: string }) => {
+              const liveText = options?.liveContent !== undefined ? options.liveContent : contentRef.current;
+              const activeName = filenameRef.current;
+
+              // ============================================================
+              // MOBILE PLATFORM: Multi-tab buffer close (:q returns to previous file; last tab closes LiViA)
+              // ============================================================
+              if (isMobilePlatformRef.current) {
+                const syncedTabs = syncActiveTabDraft(
+                  mobileTabsRef.current,
+                  activeMobileTabIdRef.current,
+                  {
+                    filename: activeName,
+                    format: formatRef.current,
+                    content: liveText,
+                    driveFileId: activeDriveFileIdRef.current,
+                    posixPath: activePosixPathRef.current,
+                  }
+                );
+                mobileTabsRef.current = syncedTabs;
+                const activeTab =
+                  syncedTabs.find((t) => t.id === activeMobileTabIdRef.current) || syncedTabs[0];
+
+                const isModified = activeTab
+                  ? isMobileTabDirty(activeTab)
+                  : lastSavedSnapshotRef.current &&
+                    lastSavedSnapshotRef.current.filename.toLowerCase() === activeName.toLowerCase()
+                  ? sanitizeText(lastSavedSnapshotRef.current.content) !== sanitizeText(liveText)
+                  : liveText.length > 0;
+
+                if (!force && isModified) {
+                  return {
+                    success: false,
+                    message:
+                      lang === 'it'
+                        ? 'Errore: Modifiche non salvate (usa :q! per scartare o :wq per salvare e chiudere)'
+                        : 'Error: No write since last change (use :q! to discard or :wq to save and quit)',
+                  };
+                }
+
+                // If more than 1 open tab exists on Mobile, close only the active tab and return to previous file
+                if (activeTab && syncedTabs.length > 1) {
+                  const res = closeMobileTabById(syncedTabs, activeTab.id, null, activeTab.id);
+                  if (res.nextActiveTab) {
+                    mobileTabsRef.current = res.tabs;
+                    activeMobileTabIdRef.current = res.nextActiveTab.id;
+                    setMobileTabs(res.tabs);
+                    setActiveMobileTabId(res.nextActiveTab.id);
+                    applyRestoredMobileTab(res.nextActiveTab);
+                    return {
+                      success: true,
+                      message:
+                        lang === 'it'
+                          ? `Chiuso "${activeTab.filename}" — tornato a "${res.nextActiveTab.filename}" (${res.tabs.length} ${res.tabs.length === 1 ? 'scheda' : 'schede'})`
+                          : `Closed "${activeTab.filename}" — returned to "${res.nextActiveTab.filename}" (${res.tabs.length} ${res.tabs.length === 1 ? 'tab' : 'tabs'})`,
+                    };
+                  }
+                }
+
+                // Last remaining tab on Mobile: close LiViA cleanly
+                closeLiviaWindow({ afterWrite: options?.afterWrite });
+                return {
+                  success: true,
+                  message: options?.afterWrite
+                    ? lang === 'it'
+                      ? 'Salvato — chiusura LiViA...'
+                      : 'Saved — closing LiViA...'
+                    : lang === 'it'
+                    ? 'Ultimo file chiuso — chiusura LiViA...'
+                    : 'Last file closed — closing LiViA...',
+                  isEmptyHistory: true,
+                };
+              }
+
+              // ============================================================
+              // DESKTOP PLATFORM: Strictly single-window close (:q closes LiViA directly)
+              // ============================================================
               const savedSnap = lastSavedSnapshotRef.current;
-              const currentSaved = virtualFiles.find(f => f.name.toLowerCase() === filename.toLowerCase());
+              const currentSaved = virtualFiles.find(f => f.name.toLowerCase() === activeName.toLowerCase());
               const isModified =
-                savedSnap && savedSnap.filename.toLowerCase() === filename.toLowerCase()
-                  ? sanitizeText(savedSnap.content) !== sanitizeText(content)
+                savedSnap && savedSnap.filename.toLowerCase() === activeName.toLowerCase()
+                  ? sanitizeText(savedSnap.content) !== sanitizeText(liveText)
                   : currentSaved
-                  ? sanitizeText(currentSaved.content) !== sanitizeText(content)
-                  : content.length > 0;
-              
+                  ? sanitizeText(currentSaved.content) !== sanitizeText(liveText)
+                  : liveText.length > 0;
+
               if (!force && isModified) {
                 return {
                   success: false,
                   message:
                     lang === 'it'
-                      ? "Errore: Modifiche non salvate (usa :q! per scartare o :wq per salvare e chiudere)"
-                      : "Error: No write since last change (use :q! to discard or :wq to save and quit)",
+                      ? 'Errore: Modifiche non salvate (usa :q! per scartare o :wq per salvare e chiudere)'
+                      : 'Error: No write since last change (use :q! to discard or :wq to save and quit)',
                 };
               }
-              
-              if (fileHistory.length > 0) {
-                const prevFile = fileHistory[fileHistory.length - 1];
-                setFileHistory(prev => prev.slice(0, -1));
-                
-                const existing = virtualFiles.find(f => f.name.toLowerCase() === prevFile.toLowerCase());
-                if (existing) {
-                  setFilename(existing.name);
-                  setContent(existing.content);
-                  setFormat(existing.format);
-                  setFileSessionId(prev => prev + 1);
-                  return {
-                    success: true,
-                    message: lang === 'it' ? `Tornato a "${existing.name}"` : `Returned to "${existing.name}"`,
-                  };
-                }
-              }
-              
-              // Last buffer: close the PWA / livia-open window cleanly (with graceful fallback for regular browser tabs)
-              const stagingToClose = activeSudoStagingRef.current;
-              const closeDelayMs = stagingToClose && options?.afterWrite ? 420 : 40;
 
-              window.setTimeout(() => {
-                if (stagingToClose) {
-                  activeSudoStagingRef.current = null;
-                  setActiveSudoTarget(null);
-                  void notifySudoSessionClose(stagingToClose);
-                }
-
-                try {
-                  window.close();
-                } catch {}
-
-                // If browser security blocked window.close() (regular manually-opened browser tab),
-                // fall back cleanly by clearing the buffer and reminding Ctrl+W / Alt+F4.
-                window.setTimeout(() => {
-                  if (!window.closed) {
-                    setFilename('');
-                    setContent('');
-                    setFormat('txt');
-                    setActivePosixPath(null);
-                    setActiveDriveFileId(null);
-                    setFileSessionId(prev => prev + 1);
-                    showToast(
-                      lang === 'it'
-                        ? 'Buffer chiuso. In una scheda browser normale premi Ctrl+W o Alt+F4 per chiudere la finestra.'
-                        : 'Buffer closed. In a regular browser tab press Ctrl+W or Alt+F4 to close the window.',
-                      'info'
-                    );
-                  }
-                }, 180);
-              }, closeDelayMs);
-
+              closeLiviaWindow({ afterWrite: options?.afterWrite });
               return {
                 success: true,
                 message:
@@ -2826,6 +3566,8 @@ export default function App() {
                 isEmptyHistory: true,
               };
             }}
+            onQuitAllState={handleQuitAllBuffers}
+            onCycleBufferState={handleCycleMobileBuffer}
             onTearFileState={async (rawTargetName) => {
               if (!rawTargetName) return { found: false, name: '' };
               const cleanTarget = rawTargetName.replace(/^["']|["']$/g, '').trim();
@@ -2926,12 +3668,14 @@ export default function App() {
                     }
                     return [...updatedCurr, { name: resolved.filename, format: resolved.format, content: resolved.content }];
                   });
-                  setContent(resolved.content);
-                  setFilename(resolved.filename);
-                  setFormat(resolved.format);
-                  setActiveDriveFileId(resolved.fileId);
-                  setActivePosixPath(null);
-                  setFileSessionId(prev => prev + 1);
+                  openBuffer({
+                    filename: resolved.filename,
+                    content: resolved.content,
+                    format: resolved.format,
+                    source: 'drive',
+                    driveFileId: resolved.fileId,
+                    posixPath: null,
+                  });
                   showToast(
                     lang === 'it'
                       ? `Aperto "${resolved.filename}" da Google Drive (ID: ${resolved.fileId}).`
@@ -2985,12 +3729,14 @@ export default function App() {
                     ...prev.filter(f => f.name !== builtIn.name && !(builtIn.name === 'help.md' && f.name === 'help.txt')),
                     builtIn,
                   ]);
-                  setContent(builtIn.content);
-                  setFilename(builtIn.name);
-                  setFormat(builtIn.format);
-                  setActivePosixPath(null);
-                  setActiveDriveFileId(null);
-                  setFileSessionId(prev => prev + 1);
+                  openBuffer({
+                    filename: builtIn.name,
+                    content: builtIn.content,
+                    format: builtIn.format,
+                    source: 'help',
+                    posixPath: null,
+                    driveFileId: null,
+                  });
                   showToast(
                     lang === 'it'
                       ? `Aperto manuale "${builtIn.name}" (navigabile in Albero/Outline).`
@@ -3001,13 +3747,14 @@ export default function App() {
                 }
                 if (lowerBase === '.lvarc') {
                   const existingLvarc = virtualFiles.find(f => f.name === '.lvarc') || getLvarcTemplate(lang, checkIsMobile());
-                  setFileHistory(prev => [...prev, filename]);
-                  setContent(existingLvarc.content);
-                  setFilename('.lvarc');
-                  setFormat('txt');
-                  setActivePosixPath(null);
-                  setActiveDriveFileId(null);
-                  setFileSessionId(prev => prev + 1);
+                  openBuffer({
+                    filename: '.lvarc',
+                    content: existingLvarc.content,
+                    format: 'txt',
+                    source: 'workspace',
+                    posixPath: null,
+                    driveFileId: null,
+                  });
                   showToast(lang === 'it' ? 'Aperto file di configurazione ".lvarc".' : 'Opened ".lvarc" configuration file.', 'info');
                   return { found: true, name: '.lvarc' };
                 }
@@ -3033,13 +3780,15 @@ export default function App() {
                     }
                     return [...updatedCurr, { name: resolved.filename, format: resolved.format, content: resolved.content }];
                   });
-                  setContent(resolved.content);
-                  setFilename(resolved.filename);
-                  setFormat(resolved.format);
-                  setActivePosixPath(resolved.posixPath);
-                  setActiveDriveFileId(null);
                   setPendingPosixBar(null);
-                  setFileSessionId(prev => prev + 1);
+                  openBuffer({
+                    filename: resolved.filename,
+                    content: resolved.content,
+                    format: resolved.format,
+                    source: 'posix',
+                    posixPath: resolved.posixPath,
+                    driveFileId: null,
+                  });
                   showToast(
                     resolved.isNewFile
                       ? lang === 'it'
@@ -3118,10 +3867,13 @@ export default function App() {
 
               if (existing) {
                 setVirtualFiles(updatedVirtual);
-                setContent(sanitizeText(existing.content));
-                setFilename(existing.name);
-                setFormat(existing.format);
-                setFileSessionId(prev => prev + 1);
+                openBuffer({
+                  filename: existing.name,
+                  content: sanitizeText(existing.content),
+                  format: existing.format,
+                  source: 'workspace',
+                  preserveDraftIfExists: true,
+                });
                 showToast(lang === 'it' ? `Aperto file "${existing.name}".` : `Opened file "${existing.name}".`, 'info');
                 return { found: true, name: existing.name };
               } else {
@@ -3136,10 +3888,12 @@ export default function App() {
                   { name: baseName, format: newFormat, content: newContent }
                 ];
                 setVirtualFiles(newFileList);
-                setContent(newContent);
-                setFilename(baseName);
-                setFormat(newFormat);
-                setFileSessionId(prev => prev + 1);
+                openBuffer({
+                  filename: baseName,
+                  content: newContent,
+                  format: newFormat,
+                  source: 'workspace',
+                });
                 showToast(lang === 'it' ? `Creato e aperto nuovo file vuoto "${baseName}".` : `Created and opened new empty file "${baseName}".`, 'info');
                 return { found: false, name: baseName };
               }
@@ -3163,45 +3917,29 @@ export default function App() {
               // 1. Color guide: :he color md, :he colour md, :he colors md
               if (normTopic.includes('color') || normTopic.includes('colour') || normTopic.includes('colore') || normTopic.includes('colori')) {
                 const colFile = getHelpColorsTemplate(lang);
-                setFileHistory(prev => [...prev, filename]);
                 setVirtualFiles(prev => [...prev.filter(f => f.name !== 'help_colors.md'), colFile]);
-                setContent(colFile.content);
-                setFilename('help_colors.md');
-                setFormat('md');
-                setFileSessionId(prev => prev + 1);
+                openBuffer({ filename: 'help_colors.md', content: colFile.content, format: 'md', source: 'help' });
                 showToast(lang === 'it' ? 'Aperta guida "Formattazione Colori" (:he color md)!' : 'Opened "Color Formatting" guide (:he color md)!', 'info');
               } 
               // 2. Figure / Image guide: :he figure md, :he figures md
               else if (normTopic.includes('figure') || normTopic.includes('figura') || normTopic.includes('fig') || normTopic.includes('image') || normTopic.includes('immagine') || normTopic.includes('didascalia') || normTopic.includes('caption')) {
                 const figFile = getHelpFiguresTemplate(lang);
-                setFileHistory(prev => [...prev, filename]);
                 setVirtualFiles(prev => [...prev.filter(f => f.name !== 'help_figures.md'), figFile]);
-                setContent(figFile.content);
-                setFilename('help_figures.md');
-                setFormat('md');
-                setFileSessionId(prev => prev + 1);
+                openBuffer({ filename: 'help_figures.md', content: figFile.content, format: 'md', source: 'help' });
                 showToast(lang === 'it' ? 'Aperta guida "Immagini & Figure con Didascalia" (:he figure md)!' : 'Opened "Images & Figures with Captions" guide (:he figure md)!', 'info');
               } 
               // 3. Table guide: :he table md, :he tables md
               else if (normTopic.includes('table') || normTopic.includes('tabella') || normTopic.includes('tabelle') || normTopic.includes('tab')) {
                 const tabFile = getHelpTablesTemplate(lang);
-                setFileHistory(prev => [...prev, filename]);
                 setVirtualFiles(prev => [...prev.filter(f => f.name !== 'help_tables.md'), tabFile]);
-                setContent(tabFile.content);
-                setFilename('help_tables.md');
-                setFormat('md');
-                setFileSessionId(prev => prev + 1);
+                openBuffer({ filename: 'help_tables.md', content: tabFile.content, format: 'md', source: 'help' });
                 showToast(lang === 'it' ? 'Aperta guida "Costruzione Tabelle" (:he table md)!' : 'Opened "Table Construction" guide (:he table md)!', 'info');
               } 
               // 4. AI guide: :he ai, :he gem
               else if (normTopic.includes('ai') || normTopic.includes('gem') || normTopic.includes('lat') || normTopic.includes('tr')) {
                 const aiFile = getHelpAiTemplate(lang);
-                setFileHistory(prev => [...prev, filename]);
                 setVirtualFiles(prev => [...prev.filter(f => f.name !== 'help_ai.md'), aiFile]);
-                setContent(aiFile.content);
-                setFilename('help_ai.md');
-                setFormat('md');
-                setFileSessionId(prev => prev + 1);
+                openBuffer({ filename: 'help_ai.md', content: aiFile.content, format: 'md', source: 'help' });
                 showToast(lang === 'it' ? 'Aperta guida "Gemini AI" (:he ai)!' : 'Opened "Gemini AI" guide (:he ai)!', 'info');
               }
               // 5. Gemini API Key section
@@ -3264,14 +4002,8 @@ export default function App() {
               // 11. Default general help guide (:he or :help directly opens help.md for Outline navigation)
               else {
                 const helpFile = getHelpTemplate(lang);
-                setFileHistory(prev => [...prev, filename]);
                 setVirtualFiles(prev => [...prev.filter(f => f.name !== 'help.md' && f.name !== 'help.txt'), helpFile]);
-                setContent(helpFile.content);
-                setFilename('help.md');
-                setFormat('md');
-                setActivePosixPath(null);
-                setActiveDriveFileId(null);
-                setFileSessionId(prev => prev + 1);
+                openBuffer({ filename: 'help.md', content: helpFile.content, format: 'md', source: 'help' });
                 if (!checkIsMobile()) {
                   setShowCheatsheet(true);
                   setSidebarTab('outline');
@@ -3301,7 +4033,26 @@ export default function App() {
 
         {/* Collapsible Command Guide & Typographical Test Pane */}
         {showCheatsheet && (
-          <div id="livia-sidebar" className="flex flex-col shrink-0 relative lg:self-start">
+          <div
+            ref={sidebarContainerRef}
+            id="livia-sidebar"
+            onFocusCapture={(e) => {
+              const target = e.target as HTMLElement | null;
+              if (
+                target &&
+                (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
+              ) {
+                setIsSidebarInputFocused(true);
+              }
+            }}
+            onBlurCapture={(e) => {
+              const nextTarget = e.relatedTarget as HTMLElement | null;
+              if (!nextTarget || !sidebarContainerRef.current?.contains(nextTarget)) {
+                setIsSidebarInputFocused(false);
+              }
+            }}
+            className="flex flex-col shrink-0 relative lg:self-start"
+          >
             {/* Draggable Resizer Bar Handle (North-South Vertical for Height - Top Edge) */}
             <div
               onMouseDown={(e) => {
@@ -3350,7 +4101,9 @@ export default function App() {
                   width: typeof window !== 'undefined' && window.innerWidth >= 1024 ? `${isSidebarWide ? sidebarWidth * 1.35 : sidebarWidth}px` : '100%',
                   height: `${sidebarHeight}px`
                 }}
-                className="w-full shrink-0 bg-white dark:bg-[#16181D] rounded-2xl border border-gray-200 dark:border-[#2D2D2D] shadow-sm p-3 sm:p-4 flex flex-col gap-3 sm:gap-4 transition-all duration-75 overflow-y-auto min-h-[140px] max-h-[42dvh] lg:max-h-none"
+                className={`w-full shrink-0 bg-white dark:bg-[#16181D] rounded-2xl border border-gray-200 dark:border-[#2D2D2D] shadow-sm p-3 sm:p-4 flex flex-col gap-3 sm:gap-4 transition-all duration-75 overflow-y-auto min-h-[140px] ${
+                  isMobilePlatform && isSidebarInputFocused ? 'max-h-[72dvh]' : 'max-h-[42dvh]'
+                } lg:max-h-none`}
               >
             
             {/* Header with Tab Switcher */}
@@ -3451,11 +4204,15 @@ export default function App() {
                     onClick={() => {
                       const lvarcFile = virtualFiles.find(f => f.name === '.lvarc');
                       if (lvarcFile) {
-                        setFileHistory(prev => [...prev, filename]);
                         setVirtualFiles(prev => prev.map(f => f.name === filename ? { ...f, content } : f));
-                        setContent(lvarcFile.content);
-                        setFilename(lvarcFile.name);
-                        setFormat(lvarcFile.format);
+                        openBuffer({
+                          filename: lvarcFile.name,
+                          content: lvarcFile.content,
+                          format: lvarcFile.format,
+                          source: 'workspace',
+                          preserveDraftIfExists: true,
+                        });
+                        if (isMobilePlatform) setShowCheatsheet(false);
                         showToast(lang === 'it' ? 'Aperto file di configurazione .lvarc!' : 'Opened .lvarc configuration file!', 'info');
                       }
                     }}
@@ -3501,12 +4258,15 @@ export default function App() {
                       format: resolvedFormat,
                       content: `\n`
                     };
-                    setFileHistory(prev => [...prev, filename]);
                     setVirtualFiles(prev => [...prev, newFile]);
-                    setContent(newFile.content);
-                    setFilename(newFile.name);
-                    setFormat(newFile.format);
+                    openBuffer({
+                      filename: newFile.name,
+                      content: newFile.content,
+                      format: newFile.format,
+                      source: 'workspace',
+                    });
                     setNewFileName('');
+                    if (isMobilePlatform) setShowCheatsheet(false);
                     showToast(lang === 'it' ? `File "${name}" creato con successo.` : `File "${name}" created successfully.`, 'success');
                   }}
                   className="flex gap-1.5"
@@ -3530,13 +4290,33 @@ export default function App() {
                 {/* Search in files */}
                 <div className="relative">
                   <input
-                    type="text"
+                    id="workspace-file-search-input"
+                    type="search"
+                    inputMode="search"
+                    autoComplete="off"
                     value={fileSearch}
                     onChange={(e) => setFileSearch(e.target.value)}
+                    onFocus={(e) => {
+                      const el = e.currentTarget;
+                      window.setTimeout(() => {
+                        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                      }, 120);
+                    }}
                     placeholder={lang === 'it' ? 'Filtra file...' : 'Filter files...'}
-                    className="w-full bg-gray-50 dark:bg-[#0D0F12] border border-gray-200 dark:border-[#2D2D2D] rounded-xl pl-8 pr-2.5 py-1.5 text-xs text-gray-800 dark:text-[#E0E0E0] focus:outline-none focus:ring-1 focus:ring-[#8AB4F8]"
+                    className="w-full bg-gray-50 dark:bg-[#0D0F12] border border-gray-200 dark:border-[#2D2D2D] rounded-xl pl-8 pr-7 py-1.5 text-xs text-gray-800 dark:text-[#E0E0E0] focus:outline-none focus:ring-1 focus:ring-[#8AB4F8]"
                   />
-                  <Search size={13} className="absolute left-2.5 top-2.5 text-gray-400" />
+                  <Search size={13} className="absolute left-2.5 top-2.5 text-gray-400 pointer-events-none" />
+                  {fileSearch && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setFileSearch('')}
+                      className="absolute right-2 top-2 text-gray-400 hover:text-gray-600 dark:hover:text-zinc-200 p-0.5 rounded"
+                      aria-label={lang === 'it' ? 'Pulisci filtro' : 'Clear filter'}
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
                 </div>
 
                 {/* Virtual Files List */}
@@ -3560,12 +4340,15 @@ export default function App() {
                         <div
                           key={file.name}
                           onClick={() => {
-                            setFileHistory(prev => [...prev, filename]);
                             setVirtualFiles(prev => prev.map(f => f.name === filename ? { ...f, content } : f));
-                            setContent(file.content);
-                            setFilename(file.name);
-                            setFormat(file.format);
-                            setFileSessionId(prev => prev + 1);
+                            openBuffer({
+                              filename: file.name,
+                              content: file.content,
+                              format: file.format,
+                              source: 'workspace',
+                              preserveDraftIfExists: true,
+                            });
+                            if (isMobilePlatform) setShowCheatsheet(false);
                             showToast(lang === 'it' ? `Aperto: ${file.name}` : `Opened: ${file.name}`, 'info');
                           }}
                           className={`flex items-center justify-between p-2 rounded-xl transition-all cursor-pointer border ${
@@ -4140,7 +4923,9 @@ export default function App() {
                         <li><code>Esc</code> {lang === 'it' ? 'Modalità Comando (Normale)' : 'Command Mode (Normal)'}</li>
                         <li><code>v</code> {lang === 'it' ? 'Modalità Visuale' : 'Visual Mode'}</li>
                         <li><code>:w</code> {lang === 'it' ? 'Salva su disco (POSIX Bridge), workspace o Drive' : 'Save to disk (POSIX Bridge), workspace, or Drive'}</li>
-                        <li><code>:q</code> / <code>:q!</code> / <code>:wq</code> {lang === 'it' ? 'Torna al buffer precedente o chiude la finestra PWA sull\'ultimo file (Ctrl+W / Alt+F4 in scheda normale)' : 'Return to previous buffer or close PWA window on last file (Ctrl+W / Alt+F4 in regular tab)'}</li>
+                        <li><code>:q</code> / <code>:q!</code> / <code>:wq</code> {lang === 'it' ? 'Desktop: chiude la finestra LiViA. Mobile: chiude la scheda attiva e torna al file precedente (sull\'ultima scheda chiude LiViA).' : 'Desktop: closes the LiViA window. Mobile: closes the active tab and returns to the previous file (on the last tab closes LiViA).'}</li>
+                        <li><code>:q all</code> / <code>:qa</code> / <code>:qa!</code> / <code>:wqa</code> {lang === 'it' ? 'Chiude tutte le schede aperte ed esce da LiViA (Mobile)' : 'Close all open tabs and exit LiViA (Mobile)'}</li>
+                        <li><code>:bn</code> / <code>:bp</code> {lang === 'it' ? 'Scorre avanti/indietro tra le schede aperte su Mobile (oltre al contatore schede in barra)' : 'Cycle next/previous open tabs on Mobile (alongside the top-bar tab counter)'}</li>
                         <li><code>:he</code> {lang === 'it' ? 'Apri Manuale Completo (help.md navigabile in Albero/Outline)' : 'Open Full Manual (help.md navigable in Outline)'}</li>
                       </ul>
                     </div>
@@ -4347,10 +5132,8 @@ export default function App() {
                             let f = virtualFiles.find(x => x.name === 'help_colors.md');
                             if (!f) f = HELP_COLORS_TEMPLATE;
                             setVirtualFiles(prev => [...prev.filter(x => x.name !== 'help_colors.md'), f!]);
-                            setFileHistory(prev => [...prev, filename]);
-                            setContent(f.content);
-                            setFilename('help_colors.md');
-                            setFormat('md');
+                            openBuffer({ filename: 'help_colors.md', content: f.content, format: 'md', source: 'help' });
+                            if (isMobilePlatform) setShowCheatsheet(false);
                           }}
                           className="p-1.5 bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-300 rounded text-[10px] font-bold text-center border border-purple-200 dark:border-purple-800/50 cursor-pointer"
                         >
@@ -4361,10 +5144,8 @@ export default function App() {
                             let f = virtualFiles.find(x => x.name === 'help_figures.md');
                             if (!f) f = HELP_FIGURES_TEMPLATE;
                             setVirtualFiles(prev => [...prev.filter(x => x.name !== 'help_figures.md'), f!]);
-                            setFileHistory(prev => [...prev, filename]);
-                            setContent(f.content);
-                            setFilename('help_figures.md');
-                            setFormat('md');
+                            openBuffer({ filename: 'help_figures.md', content: f.content, format: 'md', source: 'help' });
+                            if (isMobilePlatform) setShowCheatsheet(false);
                           }}
                           className="p-1.5 bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-300 rounded text-[10px] font-bold text-center border border-purple-200 dark:border-purple-800/50 cursor-pointer"
                         >
@@ -4375,10 +5156,8 @@ export default function App() {
                             let f = virtualFiles.find(x => x.name === 'help_tables.md');
                             if (!f) f = HELP_TABLES_TEMPLATE;
                             setVirtualFiles(prev => [...prev.filter(x => x.name !== 'help_tables.md'), f!]);
-                            setFileHistory(prev => [...prev, filename]);
-                            setContent(f.content);
-                            setFilename('help_tables.md');
-                            setFormat('md');
+                            openBuffer({ filename: 'help_tables.md', content: f.content, format: 'md', source: 'help' });
+                            if (isMobilePlatform) setShowCheatsheet(false);
                           }}
                           className="p-1.5 bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-300 rounded text-[10px] font-bold text-center border border-purple-200 dark:border-purple-800/50 cursor-pointer"
                         >
@@ -4389,10 +5168,8 @@ export default function App() {
                             let f = virtualFiles.find(x => x.name === 'help_ai.md');
                             if (!f) f = getHelpAiTemplate(lang);
                             setVirtualFiles(prev => [...prev.filter(x => x.name !== 'help_ai.md'), f!]);
-                            setFileHistory(prev => [...prev, filename]);
-                            setContent(f.content);
-                            setFilename('help_ai.md');
-                            setFormat('md');
+                            openBuffer({ filename: 'help_ai.md', content: f.content, format: 'md', source: 'help' });
+                            if (isMobilePlatform) setShowCheatsheet(false);
                           }}
                           className="p-1.5 bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-300 rounded text-[10px] font-bold text-center border border-purple-200 dark:border-purple-800/50 cursor-pointer"
                         >
@@ -4802,7 +5579,7 @@ export default function App() {
                   onClick={async () => {
                     const action = pendingFileAction;
                     setPendingFileAction(null);
-                    if (action.source === 'local' && action.localContent) {
+                    if (action.source === 'local' && action.localContent !== undefined) {
                       handleLoadContent(action.localContent, action.name, action.localFormat);
                     } else if (action.source === 'drive' && action.driveFile) {
                       handleOpenDriveFile(action.driveFile);

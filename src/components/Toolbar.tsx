@@ -43,6 +43,8 @@ import { Logo } from './Logo';
 import { FileFormat, FileData, TEMPLATES, getTemplates } from '../types';
 import mammoth from 'mammoth';
 import { convertGoogleDocsHtmlToMarkdown, sanitizeText } from '../utils/googleDocsHelper';
+import { MobileOpenTab } from '../utils/mobileTabs';
+import { MobileTabsSwitcher } from './MobileTabsSwitcher';
 
 interface ToolbarProps {
   onOpenUrlImport?: () => void;
@@ -84,6 +86,13 @@ interface ToolbarProps {
   activePosixPath?: string | null;
   activeSudoTarget?: string | null;
   isOnline?: boolean;
+  isMobilePlatform?: boolean;
+  mobileTabs?: MobileOpenTab[];
+  activeMobileTabId?: string | null;
+  onSelectMobileTab?: (tabId: string) => void;
+  onCloseMobileTab?: (tabId: string, force?: boolean) => { closed: boolean; blockedDirty?: boolean };
+  onNewMobileTab?: () => void;
+  onQuitAllMobileTabs?: (force?: boolean) => Promise<{ success: boolean; message: string }> | void;
 }
 
 export function Toolbar({
@@ -125,7 +134,14 @@ export function Toolbar({
   onOpenPosixModal,
   activePosixPath,
   activeSudoTarget,
-  isOnline = true
+  isOnline = true,
+  isMobilePlatform = false,
+  mobileTabs = [],
+  activeMobileTabId = null,
+  onSelectMobileTab,
+  onCloseMobileTab,
+  onNewMobileTab,
+  onQuitAllMobileTabs
 }: ToolbarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [importMenuOpen, setImportMenuOpen] = useState<boolean>(false);
@@ -273,6 +289,20 @@ export function Toolbar({
 
           {/* Action buttons on collapsed bar */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* Mobile-only Tab Counter & Quick Switcher */}
+            {isMobilePlatform && onSelectMobileTab && onCloseMobileTab && onNewMobileTab && onQuitAllMobileTabs && (
+              <MobileTabsSwitcher
+                tabs={mobileTabs}
+                activeTabId={activeMobileTabId}
+                lang={lang}
+                compact
+                onSelectTab={onSelectMobileTab}
+                onCloseTab={onCloseMobileTab}
+                onNewTab={onNewMobileTab}
+                onQuitAll={onQuitAllMobileTabs}
+              />
+            )}
+
             {/* Quick New File button */}
             <button
               type="button"
@@ -414,6 +444,19 @@ export function Toolbar({
                 <option value="xml" className="dark:bg-[#16181D]">XML</option>
               </select>
             </div>
+
+            {/* Mobile-only Tab Counter & Quick Switcher (never shown on Desktop) */}
+            {isMobilePlatform && onSelectMobileTab && onCloseMobileTab && onNewMobileTab && onQuitAllMobileTabs && (
+              <MobileTabsSwitcher
+                tabs={mobileTabs}
+                activeTabId={activeMobileTabId}
+                lang={lang}
+                onSelectTab={onSelectMobileTab}
+                onCloseTab={onCloseMobileTab}
+                onNewTab={onNewMobileTab}
+                onQuitAll={onQuitAllMobileTabs}
+              />
+            )}
           </div>
 
           {/* Quick Collapse & Settings Buttons on Mobile Row 1 */}

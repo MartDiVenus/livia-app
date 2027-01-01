@@ -19,7 +19,18 @@ export interface VimCommandsContext {
   onReadFileState?: (name: string) => string | null | Promise<string | null>;
   onOpenFileState?: (targetName: string) => { found: boolean; name: string } | Promise<{ found: boolean; name: string }>;
   onTearFileState?: (target: string) => { found: boolean; name: string; content?: string } | Promise<{ found: boolean; name: string; content?: string }>;
-  onCloseFileState?: (force: boolean, options?: { afterWrite?: boolean }) => { message: string } | void;
+  onCloseFileState?: (
+    force: boolean,
+    options?: { afterWrite?: boolean; liveContent?: string }
+  ) => { message: string } | void;
+  onQuitAllState?: (
+    force: boolean,
+    options?: { saveAll?: boolean; liveContent?: string }
+  ) => { message: string } | void | Promise<{ message: string } | void>;
+  onCycleBufferState?: (
+    direction: 'next' | 'prev',
+    liveContent?: string
+  ) => { message: string } | void;
   onShowHelp?: (cmd?: string) => void;
   onAiCommand?: (
     type: 'prompt' | 'translate' | 'latin',
@@ -118,16 +129,68 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
     }
   });
 
-  Vim.defineEx('quit', 'q', (_cm: any, params: any) => {
-    const { lang, onCloseFileState, showFlashMessage } = getCtx();
-    const force = Boolean(params?.bang) || params?.argString?.trim() === '!';
+  Vim.defineEx('quit', 'q', async (cm: any, params: any) => {
+    const { lang, content, onCloseFileState, onQuitAllState, showFlashMessage } = getCtx();
+    const rawArg = (params?.argString || '').trim().toLowerCase();
+    const liveContent = cm?.getValue ? cm.getValue() : content;
+
+    // Support ":q all" and ":q all!" (and ":q! all") to close all mobile tabs / quit LiViA
+    if (rawArg === 'all' || rawArg === 'all!') {
+      const forceAll = Boolean(params?.bang) || rawArg === 'all!';
+      if (onQuitAllState) {
+        const res = await onQuitAllState(forceAll, { saveAll: false, liveContent });
+        if (res && res.message) {
+          showFlashMessage(res.message);
+        }
+        return;
+      }
+    }
+
+    const force = Boolean(params?.bang) || rawArg === '!';
     if (onCloseFileState) {
-      const res = onCloseFileState(force, { afterWrite: false });
+      const res = onCloseFileState(force, { afterWrite: false, liveContent });
       if (res && res.message) {
         showFlashMessage(res.message);
       } else {
         showFlashMessage(lang === 'it' ? 'Ultimo file chiuso' : 'Last file closed');
       }
+    }
+  });
+
+  Vim.defineEx('qall', 'qa', async (cm: any, params: any) => {
+    const { lang, content, onQuitAllState, onCloseFileState, showFlashMessage } = getCtx();
+    const rawArg = (params?.argString || '').trim();
+    const force = Boolean(params?.bang) || rawArg === '!';
+    const liveContent = cm?.getValue ? cm.getValue() : content;
+    if (onQuitAllState) {
+      const res = await onQuitAllState(force, { saveAll: false, liveContent });
+      if (res && res.message) {
+        showFlashMessage(res.message);
+      }
+      return;
+    }
+    if (onCloseFileState) {
+      const res = onCloseFileState(force, { afterWrite: false, liveContent });
+      if (res && res.message) showFlashMessage(res.message);
+      else showFlashMessage(lang === 'it' ? 'Chiusura LiViA...' : 'Closing LiViA...');
+    }
+  });
+
+  Vim.defineEx('wqall', 'wqa', async (cm: any, _params: any) => {
+    const { lang, filename, content, onSaveFileState, onQuitAllState, onCloseFileState, showFlashMessage } = getCtx();
+    const liveContent = cm?.getValue ? cm.getValue() : content;
+    if (onQuitAllState) {
+      const res = await onQuitAllState(true, { saveAll: true, liveContent });
+      if (res && res.message) {
+        showFlashMessage(res.message);
+      }
+      return;
+    }
+    await onSaveFileState(filename, liveContent);
+    if (onCloseFileState) {
+      const res = onCloseFileState(true, { afterWrite: true, liveContent });
+      if (res && res.message) showFlashMessage(res.message);
+      else showFlashMessage(lang === 'it' ? 'Salvato e chiuso' : 'Saved and closed');
     }
   });
 
@@ -138,7 +201,7 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
     const currentText = cm?.getValue ? cm.getValue() : content;
     await onSaveFileState(rawTarget, currentText);
     if (onCloseFileState) {
-      const res = onCloseFileState(true, { afterWrite: true });
+      const res = onCloseFileState(true, { afterWrite: true, liveContent: currentText });
       if (res && res.message) {
         showFlashMessage(res.message);
       } else {
@@ -146,6 +209,26 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
       }
     }
   });
+
+  Vim.defineEx('bnext', 'bn', (cm: any) => {
+    const { content, onCycleBufferState, showFlashMessage } = getCtx();
+    const liveContent = cm?.getValue ? cm.getValue() : content;
+    if (onCycleBufferState) {
+      const res = onCycleBufferState('next', liveContent);
+      if (res && res.message) showFlashMessage(res.message);
+    }
+  });
+
+  const handlePrevBuffer = (cm: any) => {
+    const { content, onCycleBufferState, showFlashMessage } = getCtx();
+    const liveContent = cm?.getValue ? cm.getValue() : content;
+    if (onCycleBufferState) {
+      const res = onCycleBufferState('prev', liveContent);
+      if (res && res.message) showFlashMessage(res.message);
+    }
+  };
+  Vim.defineEx('bprevious', 'bp', handlePrevBuffer);
+  Vim.defineEx('bprev', 'bprev', handlePrevBuffer);
 
   const showModelInfo = () => {
     const { lang, showFlashMessage } = getCtx();

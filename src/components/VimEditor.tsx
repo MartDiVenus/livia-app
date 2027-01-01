@@ -203,7 +203,18 @@ interface VimEditorProps {
   onReadFileState: (name: string) => string | null | Promise<string | null>;
   onOpenFileState?: (targetName: string) => { found: boolean; name: string } | Promise<{ found: boolean; name: string }>;
   onTearFileState?: (target: string) => { found: boolean; name: string; content?: string } | Promise<{ found: boolean; name: string; content?: string }>;
-  onCloseFileState?: (force: boolean, options?: { afterWrite?: boolean }) => { success: boolean; message: string; isEmptyHistory?: boolean };
+  onCloseFileState?: (
+    force: boolean,
+    options?: { afterWrite?: boolean; liveContent?: string }
+  ) => { success: boolean; message: string; isEmptyHistory?: boolean };
+  onQuitAllState?: (
+    force: boolean,
+    options?: { saveAll?: boolean; liveContent?: string }
+  ) => { success: boolean; message: string } | Promise<{ success: boolean; message: string }>;
+  onCycleBufferState?: (
+    direction: 'next' | 'prev',
+    liveContent?: string
+  ) => { success: boolean; message: string };
   onShowHelp?: (topic?: string) => void;
   onAiCommand?: (action: 'prompt' | 'translate' | 'latin', arg: string, textToProcess: string, isSelection: boolean, onInsert: (newText: string, isUpdate?: boolean) => void) => Promise<void>;
   lang?: 'it' | 'en';
@@ -242,6 +253,8 @@ export function VimEditor({
   onOpenFileState,
   onTearFileState,
   onCloseFileState,
+  onQuitAllState,
+  onCycleBufferState,
   onShowHelp,
   onAiCommand,
   lang = 'en',
@@ -1323,6 +1336,8 @@ export function VimEditor({
     onOpenFileState,
     onTearFileState,
     onCloseFileState,
+    onQuitAllState,
+    onCycleBufferState,
     onShowHelp,
     onAiCommand,
     setLang,
@@ -1340,6 +1355,8 @@ export function VimEditor({
     onOpenFileState,
     onTearFileState,
     onCloseFileState,
+    onQuitAllState,
+    onCycleBufferState,
     onShowHelp,
     onAiCommand,
     setLang,

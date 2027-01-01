@@ -123,7 +123,9 @@ In memory of **Bram Moolenaar (1961 – 2023)**, the altruistic creator of Vim. 
 ### File & Workspace
 
 - \`:w [filename]\` — Save current file to disk (via POSIX Bridge), workspace, or Google Drive™
-- \`:q\` / \`:q!\` / \`:wq\` — Return to previous buffer, or close the PWA / \`livia-open\` window when on the last buffer (falls back to clearing buffer + \`Ctrl+W\`/\`Alt+F4\` hint in regular browser tabs)
+- \`:q\` / \`:q!\` / \`:wq\` — **Desktop**: closes the LiViA window directly (\`livia-open\` / PWA; falls back to clearing buffer + \`Ctrl+W\`/\`Alt+F4\` hint in regular browser tabs). **Mobile**: closes only the active tab and returns to the previously opened file (closes LiViA when on the last remaining tab)
+- \`:q all\` / \`:q all!\` / \`:qa\` / \`:qa!\` / \`:wqa\` — Close all open tabs and exit LiViA (\`:wqa\` saves all modified tabs before closing; \`:qa!\` / \`:q all!\` discards unsaved edits)
+- \`:bn\` (\`:bnext\`) / \`:bp\` (\`:bprev\`) — Cycle forward/backward across open tabs on **Mobile** (you can also tap the **tab counter button** in the top bar for a quick switcher menu)
 - \`:e <filename>\` — Open or create a file (e.g. \`:e /mnt/notes.md\`, \`:e main.py\`, \`:e .lvarc\`)
 - \`:r <filename>\` — Insert content of another file at cursor position
 - \`:tear <filename>\` — Extract/tear selection to another file
@@ -637,7 +639,9 @@ In memoria di **Bram Moolenaar (1961 – 2023)**, l'altruista creatore di Vim. L
 ### File & Workspace
 
 - \`:w [nomefile]\` — Salva il file corrente su disco (via POSIX Bridge), workspace o Google Drive™
-- \`:q\` / \`:q!\` / \`:wq\` — Torna al file precedente oppure chiude la finestra PWA / \`livia-open\` sull'ultimo buffer (in una scheda browser normale svuota il buffer ricordando \`Ctrl+W\`/\`Alt+F4\`)
+- \`:q\` / \`:q!\` / \`:wq\` — **Desktop**: chiude direttamente la finestra LiViA (\`livia-open\` / PWA; in una scheda browser normale svuota il buffer ricordando \`Ctrl+W\`/\`Alt+F4\`). **Mobile**: chiude solo la scheda attiva e torna al file aperto in precedenza (chiude LiViA solo sull'ultima scheda rimasta)
+- \`:q all\` / \`:q all!\` / \`:qa\` / \`:qa!\` / \`:wqa\` — Chiude tutte le schede aperte ed esce da LiViA (\`:wqa\` salva prima tutte le schede modificate; \`:qa!\` / \`:q all!\` scarta eventuali modifiche non salvate)
+- \`:bn\` (\`:bnext\`) / \`:bp\` (\`:bprev\`) — Scorre avanti/indietro tra i file aperti su **Mobile** (in alternativa usa il **pulsante contatore schede** nella barra in alto per il menu rapido)
 - \`:e <nomefile>\` — Apri o crea un file (es. \`:e /mnt/appunti.md\`, \`:e main.py\`, \`:e .lvarc\`)
 - \`:r <nomefile>\` — Inserisci il contenuto di un file alla posizione del cursore
 - \`:tear <nomefile>\` — Estrai/strappa la selezione verso un altro file
