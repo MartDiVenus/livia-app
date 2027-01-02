@@ -87,7 +87,8 @@ interface PosixPathModalProps {
   activePosixPath?: string | null;
   activeDriveFileId?: string | null;
   driveUser?: { displayName: string | null; email: string | null } | null;
-  onDriveSignIn?: () => Promise<void>;
+  driveSessionRemainingMin?: number | null;
+  onDriveSignIn?: () => Promise<boolean | void>;
   currentFilename?: string;
   lang: 'en' | 'it';
   onExecutePosixAction: (posixPathOrDriveRef: string, action: PosixActionType) => Promise<void>;
@@ -101,6 +102,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
   activePosixPath,
   activeDriveFileId,
   driveUser,
+  driveSessionRemainingMin,
   onDriveSignIn,
   currentFilename,
   lang,
@@ -119,6 +121,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
   const [needsUniversalFolderUnlock, setNeedsUniversalFolderUnlock] = useState(false);
   const [reauthMount, setReauthMount] = useState<{ id: string; name: string } | null>(null);
   const [staleFallbackMount, setStaleFallbackMount] = useState<{ id: string; name: string } | null>(null);
+  const [pendingDriveRetry, setPendingDriveRetry] = useState<{ path: string; action: PosixActionType } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [bridgeConfig, setBridgeConfig] = useState<LocalBridgeConfig>(() => getLocalBridgeConfig());
   const [bridgeStatus, setBridgeStatus] = useState<'idle' | 'checking' | 'connected' | 'disconnected'>('idle');
@@ -152,6 +155,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
       setNeedsUniversalFolderUnlock(false);
       setReauthMount(null);
       setStaleFallbackMount(null);
+      setPendingDriveRetry(null);
       setBrowserFallbackExpanded(false);
       setAction(initialAction);
 
@@ -577,6 +581,7 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
     setNeedsUniversalFolderUnlock(false);
     setReauthMount(null);
     setStaleFallbackMount(null);
+    setPendingDriveRetry(null);
     try {
       await onExecutePosixAction(cleaned, targetAction);
       refreshMetadataState();
@@ -626,11 +631,12 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
             : `Authorize folder "${cov.classification.parentDirName}" (indexes all text/code files inside) or pick the file directly.`,
         });
       } else if (err?.code === 'NO_DRIVE_AUTH') {
+        setPendingDriveRetry({ path: cleaned, action: targetAction });
         setStatusMessage({
-          type: 'error',
+          type: 'info',
           text: isIt
-            ? 'Per aprire un URL o ID di Google Drive, accedi prima al tuo account Google Drive usando il pulsante "Accedi con Google Drive" qui sotto.'
-            : 'To open a Google Drive URL or ID, please sign in to Google Drive first using the button below.',
+            ? 'Sessione Google Drive richiesta o scaduta (rinnovo silenzioso bloccato dal browser). Clicca qui sotto per riconnetterti in 1 clic e aprire subito questo file.'
+            : 'Google Drive sign-in required or session expired (silent refresh blocked by browser). Click below to reconnect in 1 click and open this file right away.',
         });
       } else {
         setStatusMessage({
@@ -919,6 +925,33 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
                 <AlertCircle size={15} className="shrink-0 mt-0.5 text-emerald-400" />
                 <span>{statusMessage.text}</span>
               </div>
+              {pendingDriveRetry && onDriveSignIn && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    id="posix-drive-reconnect-retry-btn"
+                    disabled={isLoading}
+                    onClick={async () => {
+                      const retry = pendingDriveRetry;
+                      setIsLoading(true);
+                      try {
+                        const signedIn = await onDriveSignIn();
+                        if (signedIn !== false) {
+                          await executePath(retry.path, retry.action);
+                        }
+                      } finally {
+                        setIsLoading(false);
+                      }
+                    }}
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-lg text-xs font-bold flex items-center gap-2 shadow-lg shadow-blue-950/50 transition-colors cursor-pointer"
+                  >
+                    <LogIn size={14} />
+                    {isIt
+                      ? 'Accedi a Google Drive e apri subito'
+                      : 'Sign in to Google Drive & continue'}
+                  </button>
+                </div>
+              )}
               {reauthMount && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
@@ -1253,8 +1286,8 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
 
               <p className="text-[10px] text-zinc-400 leading-relaxed">
                 {isIt
-                  ? 'Terminale: "livia-open file.md" (staccato) · "livia-open -f file.md" (attende chiusura con profilo isolato) · "sudo livia-open -f /etc/fstab" · EDITOR="livia-open -f". Su Debian/Ubuntu clicca "Abilita sudo livia-open" una volta sola.'
-                  : 'Terminal: "livia-open file.md" (detached) · "livia-open -f file.md" (waits until closed with isolated profile) · "sudo livia-open -f /etc/fstab" · EDITOR="livia-open -f". On Debian/Ubuntu click "Enable sudo livia-open" once.'}
+                  ? 'Terminale: "livia-open file.md" (staccato) · "livia-open -f file.md" (attende chiusura) · "livia-open {id}" oppure "livia-open -d {id}" (Google Drive / file manager Drive [x]) · "sudo livia-open -f /etc/fstab" · EDITOR="livia-open -f". Su Debian/Ubuntu clicca "Abilita sudo livia-open" una volta sola.'
+                  : 'Terminal: "livia-open file.md" (detached) · "livia-open -f file.md" (waits until closed) · "livia-open {id}" or "livia-open -d {id}" (Google Drive / Drive file manager [x]) · "sudo livia-open -f /etc/fstab" · EDITOR="livia-open -f". On Debian/Ubuntu click "Enable sudo livia-open" once.'}
               </p>
             </div>
           </div>
@@ -1265,16 +1298,16 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
               <Cloud size={16} className={driveUser ? 'text-blue-400 shrink-0' : 'text-zinc-500 shrink-0'} />
               <div className="min-w-0">
                 <div className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
-                  <span>{isIt ? 'Google Drive™ (URL / gdrive:ID / ID Puro)' : 'Google Drive™ (URL / gdrive:ID / Raw ID)'}</span>
+                  <span>{isIt ? 'Google Drive™ (URL / gdrive:ID / CLI livia-open -d {id})' : 'Google Drive™ (URL / gdrive:ID / CLI livia-open -d {id})'}</span>
                 </div>
-                <p className="text-[11px] text-zinc-400 truncate">
+                <p className="text-[11px] text-zinc-400">
                   {driveUser
                     ? isIt
-                      ? `Connesso come ${driveUser.displayName || driveUser.email || 'Utente Google'} — :w sovrascrive direttamente su Drive`
-                      : `Connected as ${driveUser.displayName || driveUser.email || 'Google User'} — :w directly overwrites on Drive`
+                      ? `Connesso come ${driveUser.displayName || driveUser.email || 'Utente Google'}${driveSessionRemainingMin != null ? ` (~${driveSessionRemainingMin} min · rinnovo auto)` : ''} — controllo conflitti & sola lettura attivo su :w/:wq (:w! forza, :e! ricarica, .docx bloccato su Drive)`
+                      : `Connected as ${driveUser.displayName || driveUser.email || 'Google User'}${driveSessionRemainingMin != null ? ` (~${driveSessionRemainingMin} min · auto-refresh)` : ''} — remote conflict & read-only guard active on :w/:wq (:w! forces, :e! reloads, .docx blocked on Drive)`
                     : isIt
-                    ? 'Accedi a Google Drive per aprire o salvare file tramite link o ID.'
-                    : 'Sign in to Google Drive to open or save files via link or ID.'}
+                    ? 'Accedi a Google Drive per aprire/salvare tramite link, ID o da CLI (livia-open -d {id}, con controllo conflitti e blocco .docx).'
+                    : 'Sign in to Google Drive to open/save via link, ID, or CLI (livia-open -d {id}, with conflict guard and .docx block).'}
                 </p>
               </div>
             </div>
@@ -1282,14 +1315,26 @@ export const PosixPathModal: React.FC<PosixPathModalProps> = ({
             {driveUser ? (
               <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-md bg-blue-500/10 text-blue-300 border border-blue-500/30 shrink-0">
                 <ShieldCheck size={13} />
-                {isIt ? 'Drive Attivo (:e / :r / :w)' : 'Drive Active (:e / :r / :w)'}
+                {driveSessionRemainingMin != null
+                  ? isIt
+                    ? `Drive Attivo · ~${driveSessionRemainingMin}m`
+                    : `Drive Active · ~${driveSessionRemainingMin}m`
+                  : isIt
+                  ? 'Drive Attivo (:e / :r / :w)'
+                  : 'Drive Active (:e / :r / :w)'}
               </span>
             ) : (
               onDriveSignIn && (
                 <button
                   type="button"
-                  onClick={() => onDriveSignIn()}
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0"
+                  onClick={async () => {
+                    const retry = pendingDriveRetry;
+                    const signedIn = await onDriveSignIn();
+                    if (signedIn !== false && retry) {
+                      await executePath(retry.path, retry.action);
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
                 >
                   <LogIn size={13} />
                   {isIt ? 'Accedi con Google Drive' : 'Sign in with Google Drive'}

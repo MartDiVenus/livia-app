@@ -11,13 +11,38 @@ import {
 } from '../utils/geminiClient';
 import { withAuthorizedVimExecution } from './mobileVimEngine';
 
+export interface SaveFileStateOptions {
+  force?: boolean;
+  closeAfterSave?: boolean;
+}
+
+export interface SaveFileStateResult {
+  saved: boolean;
+  conflict?: boolean;
+  readOnly?: boolean;
+  message?: string;
+}
+
+export interface OpenFileStateOptions {
+  forceReload?: boolean;
+}
+
 export interface VimCommandsContext {
   lang: string;
   filename: string;
   content: string;
-  onSaveFileState: (filename: string, content: string) => void | Promise<void>;
+  onSaveFileState: (
+    filename: string,
+    content: string,
+    options?: SaveFileStateOptions
+  ) => void | SaveFileStateResult | Promise<void | SaveFileStateResult>;
   onReadFileState?: (name: string) => string | null | Promise<string | null>;
-  onOpenFileState?: (targetName: string) => { found: boolean; name: string } | Promise<{ found: boolean; name: string }>;
+  onOpenFileState?: (
+    targetName: string,
+    options?: OpenFileStateOptions
+  ) =>
+    | { found: boolean; name: string; message?: string }
+    | Promise<{ found: boolean; name: string; message?: string }>;
   onTearFileState?: (target: string) => { found: boolean; name: string; content?: string } | Promise<{ found: boolean; name: string; content?: string }>;
   onCloseFileState?: (
     force: boolean,
@@ -61,32 +86,58 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
 
   Vim.defineEx('write', 'w', async (cm: any, params: any) => {
     const { lang, filename, content, onSaveFileState, showFlashMessage } = getCtx();
-    const rawTarget = params?.argString?.trim() || filename;
+    const rawArg = (params?.argString || '').trim();
+    const force = Boolean(params?.bang) || rawArg === '!' || rawArg.startsWith('! ');
+    const cleanedArg = rawArg.replace(/^!\s*/, '');
+    const rawTarget = cleanedArg || filename;
     const currentText = cm?.getValue ? cm.getValue() : content;
-    await onSaveFileState(rawTarget, currentText);
-    showFlashMessage(lang === 'it' ? `"${rawTarget}" salvato.` : `"${rawTarget}" written.`);
+    const saveRes = await onSaveFileState(rawTarget, currentText, { force, closeAfterSave: false });
+    if (saveRes && saveRes.saved === false) {
+      if (saveRes.message) {
+        showFlashMessage(saveRes.message);
+      }
+      return;
+    }
+    const savedMsg = saveRes && typeof saveRes === 'object' && saveRes.message
+      ? saveRes.message
+      : (lang === 'it' ? `"${rawTarget}" salvato.` : `"${rawTarget}" written.`);
+    showFlashMessage(savedMsg);
   });
 
   Vim.defineEx('edit', 'e', async (cm: any, params: any) => {
     const { lang, onOpenFileState, onSaveFileState, showFlashMessage } = getCtx();
-    const rawTarget = params?.argString?.trim() || params?.args?.[0]?.trim() || '';
+    const rawArg = (params?.argString || '').trim();
+    const forceReload = Boolean(params?.bang) || rawArg === '!' || rawArg.startsWith('! ');
+    const cleanedArg = rawArg.replace(/^!\s*/, '');
+    const rawTarget = cleanedArg || params?.args?.[0]?.trim() || '';
+    if (!rawTarget && forceReload && onOpenFileState) {
+      const res = await onOpenFileState('', { forceReload: true });
+      if (res?.message) {
+        showFlashMessage(res.message);
+      } else if (res?.found) {
+        showFlashMessage(lang === 'it' ? `Ricaricato "${res.name}"` : `Reloaded "${res.name}"`);
+      }
+      return;
+    }
     if (!rawTarget) {
       showFlashMessage(
         lang === 'it'
-          ? 'Specificare un nome file o percorso POSIX (es. :e /percorso/file.md).'
-          : 'Specify a filename or POSIX path (e.g. :e /path/to/file.md).'
+          ? 'Specificare un nome file o percorso POSIX (es. :e /percorso/file.md) oppure :e! per ricaricare.'
+          : 'Specify a filename or POSIX path (e.g. :e /path/to/file.md), or :e! to reload.'
       );
       return;
     }
     if (onOpenFileState) {
-      const res = await onOpenFileState(rawTarget);
-      if (res?.found) {
+      const res = await onOpenFileState(rawTarget, { forceReload });
+      if (res?.message) {
+        showFlashMessage(res.message);
+      } else if (res?.found) {
         showFlashMessage(lang === 'it' ? `Aperto "${res.name}"` : `Opened "${res.name}"`);
       }
       return;
     }
     if (typeof window !== 'undefined' && onSaveFileState) {
-      await onSaveFileState(rawTarget, '');
+      await onSaveFileState(rawTarget, '', { force: forceReload });
       showFlashMessage(lang === 'it' ? `Nuovo file "${rawTarget}"` : `New file "${rawTarget}"`);
     }
   });
@@ -176,17 +227,23 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
     }
   });
 
-  Vim.defineEx('wqall', 'wqa', async (cm: any, _params: any) => {
+  Vim.defineEx('wqall', 'wqa', async (cm: any, params: any) => {
     const { lang, filename, content, onSaveFileState, onQuitAllState, onCloseFileState, showFlashMessage } = getCtx();
+    const rawArg = (params?.argString || '').trim();
+    const force = Boolean(params?.bang) || rawArg === '!';
     const liveContent = cm?.getValue ? cm.getValue() : content;
     if (onQuitAllState) {
-      const res = await onQuitAllState(true, { saveAll: true, liveContent });
+      const res = await onQuitAllState(force, { saveAll: true, liveContent });
       if (res && res.message) {
         showFlashMessage(res.message);
       }
       return;
     }
-    await onSaveFileState(filename, liveContent);
+    const saveRes = await onSaveFileState(filename, liveContent, { force, closeAfterSave: true });
+    if (saveRes && saveRes.saved === false) {
+      if (saveRes.message) showFlashMessage(saveRes.message);
+      return;
+    }
     if (onCloseFileState) {
       const res = onCloseFileState(true, { afterWrite: true, liveContent });
       if (res && res.message) showFlashMessage(res.message);
@@ -196,10 +253,18 @@ export function registerVimCommands(ctxOrGetter: VimCommandsContext | (() => Vim
 
   Vim.defineEx('wq', 'wq', async (cm: any, params: any) => {
     const { lang, filename, content, onSaveFileState, onCloseFileState, showFlashMessage } = getCtx();
-    const cleanedArg = (params?.argString || '').trim().replace(/^!\s*/, '');
+    const rawArg = (params?.argString || '').trim();
+    const force = Boolean(params?.bang) || rawArg === '!' || rawArg.startsWith('! ');
+    const cleanedArg = rawArg.replace(/^!\s*/, '');
     const rawTarget = cleanedArg || filename;
     const currentText = cm?.getValue ? cm.getValue() : content;
-    await onSaveFileState(rawTarget, currentText);
+    const saveRes = await onSaveFileState(rawTarget, currentText, { force, closeAfterSave: true });
+    if (saveRes && saveRes.saved === false) {
+      if (saveRes.message) {
+        showFlashMessage(saveRes.message);
+      }
+      return;
+    }
     if (onCloseFileState) {
       const res = onCloseFileState(true, { afterWrite: true, liveContent: currentText });
       if (res && res.message) {

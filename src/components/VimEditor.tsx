@@ -34,7 +34,13 @@ import { go } from '@codemirror/legacy-modes/mode/go';
 import { kotlin } from '@codemirror/legacy-modes/mode/clike';
 
 import { VimMode, FileFormat, AiProfile } from '../types';
-import { registerVimCommands, VimCommandsContext } from '../lib/vimCommands';
+import {
+  registerVimCommands,
+  VimCommandsContext,
+  SaveFileStateOptions,
+  SaveFileStateResult,
+  OpenFileStateOptions,
+} from '../lib/vimCommands';
 import {
   MobileNormalCaptureController,
   PendingKeyInfo,
@@ -199,9 +205,18 @@ interface VimEditorProps {
   setEditorFontSize?: (val: number) => void;
   syntaxHighlightOn: boolean;
   setSyntaxHighlightOn?: (val: boolean) => void;
-  onSaveFileState: (name: string, content: string) => void | Promise<void>;
+  onSaveFileState: (
+    name: string,
+    content: string,
+    options?: SaveFileStateOptions
+  ) => void | SaveFileStateResult | Promise<void | SaveFileStateResult>;
   onReadFileState: (name: string) => string | null | Promise<string | null>;
-  onOpenFileState?: (targetName: string) => { found: boolean; name: string } | Promise<{ found: boolean; name: string }>;
+  onOpenFileState?: (
+    targetName: string,
+    options?: OpenFileStateOptions
+  ) =>
+    | { found: boolean; name: string; message?: string }
+    | Promise<{ found: boolean; name: string; message?: string }>;
   onTearFileState?: (target: string) => { found: boolean; name: string; content?: string } | Promise<{ found: boolean; name: string; content?: string }>;
   onCloseFileState?: (
     force: boolean,

@@ -75,6 +75,10 @@ import { useOnlineStatus, useOfflineCacheStatus } from './hooks/useOfflinePwa';
 import {
   initAuth,
   googleSignIn,
+  trySilentDriveSignIn,
+  ensureFreshDriveToken,
+  getDriveTokenMeta,
+  invalidateStoredDriveToken,
   getAccessToken,
   logout,
   listDriveFiles,
@@ -86,10 +90,17 @@ import {
   isDriveReferenceLike,
   resolveAndReadDriveReference,
   getActiveDriveInfoForFilename,
+  getActiveDriveInfoById,
   registerActiveDriveFile,
   addRecentDriveRef,
-  DriveFile
+  fetchDriveFileMetadata,
+  isBlockedDriveFile,
+  assertSupportedDriveFile,
+  detectFormatFromDriveMeta,
+  DriveFile,
+  DriveConflictInfo,
 } from './utils/googleDrive';
+import { DriveConflictModal, ActiveDriveConflictState } from './components/DriveConflictModal';
 
 import {
   PlatformMode,
@@ -231,6 +242,39 @@ const isPosixPathLike = (raw: string): boolean => {
   );
 };
 
+// Extract Google Drive ID/ref passed via URL query/hash (?drive=<id>, #drive=<id>, or ?file=gdrive:<id> / Drive URL)
+const extractLaunchDriveRefFromUrl = (rawUrl: string): string | null => {
+  try {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+    const parsed = new URL(rawUrl, base);
+
+    let driveTarget = parsed.searchParams.get('drive') || parsed.searchParams.get('gdrive');
+    if (!driveTarget && parsed.hash) {
+      const hashClean = parsed.hash.replace(/^#\/?/, '');
+      if (hashClean.includes('=')) {
+        const hashParams = new URLSearchParams(hashClean);
+        driveTarget = hashParams.get('drive') || hashParams.get('gdrive');
+      }
+    }
+    if (driveTarget && driveTarget.trim()) {
+      return driveTarget.trim();
+    }
+
+    // Also detect explicit Drive refs passed in ?file= / ?open= / ?path= / ?e=
+    const genericTarget =
+      parsed.searchParams.get('file') ||
+      parsed.searchParams.get('path') ||
+      parsed.searchParams.get('open') ||
+      parsed.searchParams.get('e');
+    if (genericTarget && genericTarget.trim() && isDriveReferenceLike(genericTarget.trim())) {
+      return genericTarget.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
 // Extract file path passed via URL query/hash (?file=, ?path=, ?open=, ?e= or #file=...)
 const extractLaunchFilePathFromUrl = (rawUrl: string): string | null => {
   try {
@@ -256,6 +300,7 @@ const extractLaunchFilePathFromUrl = (rawUrl: string): string | null => {
 
     if (!target || !target.trim()) return null;
     let cleaned = target.trim();
+    if (isDriveReferenceLike(cleaned)) return null;
     if (cleaned.startsWith('file://')) {
       try {
         cleaned = decodeURIComponent(cleaned.replace(/^file:\/\//i, ''));
@@ -315,6 +360,26 @@ export default function App() {
     mountId?: string;
     mountName?: string;
   } | null>(null);
+  const [pendingDriveBar, setPendingDriveBar] = useState<{
+    kind: 'open' | 'save';
+    fileId: string;
+    rawRef: string;
+    reason: 'auth_required' | 'expired';
+    isConnecting?: boolean;
+    savePayload?: {
+      filename: string;
+      content: string;
+      fileId: string | null;
+      parentFolderId: string | null;
+      mimeType?: string | null;
+      force: boolean;
+      closeAfterSave: boolean;
+    };
+  } | null>(null);
+  const [driveConflict, setDriveConflict] = useState<ActiveDriveConflictState | null>(null);
+  const [isResolvingDriveConflict, setIsResolvingDriveConflict] = useState<boolean>(false);
+  const [activeDriveReadOnly, setActiveDriveReadOnly] = useState<boolean>(false);
+  const [driveSessionRemainingMin, setDriveSessionRemainingMin] = useState<number | null>(null);
 
   // Virtual File System State
   const [fileHistory, setFileHistory] = useState<string[]>([]);
@@ -422,13 +487,18 @@ export default function App() {
       showToast(e.message || 'Errore AI', 'error');
     }
   };
+  const initialUrlLaunchDriveRef = useRef<string | null>(
+    typeof window !== 'undefined' ? extractLaunchDriveRefFromUrl(window.location.href) : null
+  );
   const initialUrlLaunchPathRef = useRef<string | null>(
     typeof window !== 'undefined' ? extractLaunchFilePathFromUrl(window.location.href) : null
   );
-  const isInitialUrlLaunchPendingRef = useRef<boolean>(Boolean(initialUrlLaunchPathRef.current));
+  const isInitialUrlLaunchPendingRef = useRef<boolean>(
+    Boolean(initialUrlLaunchPathRef.current || initialUrlLaunchDriveRef.current)
+  );
 
   const [content, setContent] = useState<string>(() => {
-    if (initialUrlLaunchPathRef.current) {
+    if (initialUrlLaunchPathRef.current || initialUrlLaunchDriveRef.current) {
       return '';
     }
     if (typeof window !== 'undefined') {
@@ -445,6 +515,9 @@ export default function App() {
     return getTemplates(initialLang)['txt'].content;
   });
   const [filename, setFilename] = useState<string>(() => {
+    if (initialUrlLaunchDriveRef.current) {
+      return 'Google Drive...';
+    }
     if (initialUrlLaunchPathRef.current) {
       const base = initialUrlLaunchPathRef.current.split('/').filter(Boolean).pop();
       if (base) return base;
@@ -1348,6 +1421,55 @@ export default function App() {
   );
 
   // Save an arbitrary open tab (used by :wqa on Mobile)
+  // Unified Google Drive auth wrapper: uses shared Chrome cache immediately (0 clicks),
+  // attempts single-flight silent refresh if missing/expired, and transparently retries once on 401.
+  const runWithDriveAuth = useCallback(
+    async <T,>(
+      operation: (token: string) => Promise<T>,
+      options?: { tokenOverride?: string | null }
+    ): Promise<T> => {
+      let tok = options?.tokenOverride || getAccessToken() || driveToken;
+
+      if (!tok) {
+        const fresh = await ensureFreshDriveToken();
+        if (fresh?.accessToken) {
+          tok = fresh.accessToken;
+          setDriveUser(fresh.user);
+          setDriveToken(fresh.accessToken);
+        }
+      }
+
+      if (!tok) {
+        const err = new Error(
+          lang === 'it'
+            ? 'Sessione Google Drive richiesta o scaduta.'
+            : 'Google Drive sign-in required or session expired.'
+        );
+        (err as any).code = 'NO_DRIVE_AUTH';
+        throw err;
+      }
+
+      try {
+        return await operation(tok);
+      } catch (err: any) {
+        if (err?.code === 'NO_DRIVE_AUTH') {
+          invalidateStoredDriveToken(false, false);
+          setDriveToken(null);
+          const refreshed = await ensureFreshDriveToken({ forceRefresh: true });
+          if (refreshed?.accessToken) {
+            setDriveUser(refreshed.user);
+            setDriveToken(refreshed.accessToken);
+            return await operation(refreshed.accessToken);
+          }
+          setDriveUser(null);
+          throw err;
+        }
+        throw err;
+      }
+    },
+    [driveToken, lang]
+  );
+
   const persistTabContent = useCallback(
     async (tab: MobileOpenTab) => {
       const val = sanitizeText(tab.content);
@@ -1364,22 +1486,19 @@ export default function App() {
       });
 
       if (tab.driveFileId) {
-        const effectiveToken = driveToken || getAccessToken();
-        if (effectiveToken) {
-          try {
-            const driveInfo = getActiveDriveInfoForFilename(tab.filename);
-            await saveToDrive(
-              effectiveToken,
-              tab.filename,
-              val,
-              tab.driveFileId,
-              currentDriveFolderId === 'root' ? null : currentDriveFolderId,
-              driveInfo?.mimeType
-            );
-          } catch (err) {
-            console.warn('Mobile :wqa Drive write fallback to workspace:', err);
-          }
-        }
+        const driveInfo =
+          getActiveDriveInfoById(tab.driveFileId) || getActiveDriveInfoForFilename(tab.filename);
+        await runWithDriveAuth((tok) =>
+          saveToDrive(
+            tok,
+            tab.filename,
+            val,
+            tab.driveFileId,
+            driveInfo?.parentFolderId || (currentDriveFolderId === 'root' ? null : currentDriveFolderId),
+            driveInfo?.mimeType,
+            { force: false, lang }
+          )
+        );
       }
 
       if (tab.posixPath) {
@@ -1390,10 +1509,10 @@ export default function App() {
         }
       }
     },
-    [driveToken, currentDriveFolderId]
+    [runWithDriveAuth, currentDriveFolderId, lang]
   );
 
-  // Global quit handler (:q all, :q all!, :qa, :qa!, :wqa) — cleanly separated Desktop vs Mobile
+  // Global quit handler (:q all, :q all!, :qa, :qa!, :wqa, :wqa!) — cleanly separated Desktop vs Mobile
   const handleQuitAllBuffers = useCallback(
     async (
       force: boolean,
@@ -1416,27 +1535,72 @@ export default function App() {
 
         if (options?.saveAll) {
           const cleanVal = sanitizeText(liveText);
+          if (activeDriveFileIdRef.current) {
+            try {
+              const targetId = activeDriveFileIdRef.current;
+              const driveInfo =
+                getActiveDriveInfoById(targetId) ||
+                getActiveDriveInfoForFilename(filenameRef.current);
+              await runWithDriveAuth((tok) =>
+                saveToDrive(
+                  tok,
+                  filenameRef.current,
+                  cleanVal,
+                  targetId,
+                  driveInfo?.parentFolderId || (currentDriveFolderId === 'root' ? null : currentDriveFolderId),
+                  driveInfo?.mimeType,
+                  { force, lang }
+                )
+              );
+            } catch (err: any) {
+              if (err?.code === 'DRIVE_CONFLICT' && err?.conflict) {
+                setDriveConflict({
+                  ...(err.conflict as DriveConflictInfo),
+                  localContent: cleanVal,
+                  closeAfterSave: true,
+                });
+                return { success: false, message: err.message };
+              }
+              if (err?.code === 'DRIVE_READ_ONLY') {
+                setActiveDriveReadOnly(true);
+                showToast(err.message, 'error');
+                return { success: false, message: err.message };
+              }
+              if (err?.code === 'NO_DRIVE_AUTH') {
+                const targetId = activeDriveFileIdRef.current;
+                const driveInfo =
+                  getActiveDriveInfoById(targetId) || getActiveDriveInfoForFilename(filenameRef.current);
+                setPendingDriveBar({
+                  kind: 'save',
+                  fileId: targetId,
+                  rawRef: filenameRef.current,
+                  reason: 'expired',
+                  isConnecting: false,
+                  savePayload: {
+                    filename: filenameRef.current,
+                    content: cleanVal,
+                    fileId: targetId,
+                    parentFolderId:
+                      driveInfo?.parentFolderId || (currentDriveFolderId === 'root' ? null : currentDriveFolderId),
+                    mimeType: driveInfo?.mimeType,
+                    force,
+                    closeAfterSave: true,
+                  },
+                });
+                showToast(err.message, 'info');
+                return { success: false, message: err.message };
+              }
+              if (err?.code === 'UNSUPPORTED_DRIVE_DOCX' || err?.code === 'UNSUPPORTED_GOOGLE_MIME') {
+                showToast(err.message, 'error');
+                return { success: false, message: err.message };
+              }
+            }
+          }
           setVirtualFiles((prev) =>
             prev.map((f) =>
               f.name.toLowerCase() === filenameRef.current.toLowerCase() ? { ...f, content: cleanVal } : f
             )
           );
-          if (activeDriveFileIdRef.current) {
-            const tok = driveToken || getAccessToken();
-            if (tok) {
-              try {
-                const driveInfo = getActiveDriveInfoForFilename(filenameRef.current);
-                await saveToDrive(
-                  tok,
-                  filenameRef.current,
-                  cleanVal,
-                  activeDriveFileIdRef.current,
-                  currentDriveFolderId === 'root' ? null : currentDriveFolderId,
-                  driveInfo?.mimeType
-                );
-              } catch {}
-            }
-          }
           if (activePosixPathRef.current) {
             try {
               await writePosixFile(activePosixPathRef.current, cleanVal);
@@ -1467,7 +1631,7 @@ export default function App() {
         };
       }
 
-      // MOBILE MODE: multi-tab global quit (:q all / :qa / :qa! / :wqa)
+      // MOBILE MODE: multi-tab global quit (:q all / :qa / :qa! / :wqa / :wqa!)
       const syncedTabs = syncActiveTabDraft(mobileTabsRef.current, activeMobileTabIdRef.current, {
         filename: filenameRef.current,
         format: formatRef.current,
@@ -1482,7 +1646,39 @@ export default function App() {
 
       if (options?.saveAll) {
         for (const dirtyTab of dirtyTabs) {
-          await persistTabContent(dirtyTab);
+          try {
+            if (dirtyTab.driveFileId && force) {
+              const driveInfo =
+                getActiveDriveInfoById(dirtyTab.driveFileId) || getActiveDriveInfoForFilename(dirtyTab.filename);
+              await runWithDriveAuth((tok) =>
+                saveToDrive(
+                  tok,
+                  dirtyTab.filename,
+                  sanitizeText(dirtyTab.content),
+                  dirtyTab.driveFileId,
+                  driveInfo?.parentFolderId || (currentDriveFolderId === 'root' ? null : currentDriveFolderId),
+                  driveInfo?.mimeType,
+                  { force: true, lang }
+                )
+              );
+            } else {
+              await persistTabContent(dirtyTab);
+            }
+          } catch (err: any) {
+            if (err?.code === 'DRIVE_CONFLICT' && err?.conflict) {
+              setDriveConflict({
+                ...(err.conflict as DriveConflictInfo),
+                localContent: sanitizeText(dirtyTab.content),
+                closeAfterSave: true,
+              });
+              return { success: false, message: err.message };
+            }
+            if (err?.code === 'DRIVE_READ_ONLY' || err?.code === 'UNSUPPORTED_DRIVE_DOCX' || err?.code === 'NO_DRIVE_AUTH') {
+              if (err?.code === 'DRIVE_READ_ONLY') setActiveDriveReadOnly(true);
+              showToast(err.message, 'error');
+              return { success: false, message: err.message };
+            }
+          }
         }
         const cleanTabs = syncedTabs.map((t) => ({ ...t, savedContent: t.content }));
         mobileTabsRef.current = cleanTabs;
@@ -1623,17 +1819,30 @@ export default function App() {
 
   // --- Google Drive Handlers ---
 
-  const fetchDriveFiles = async (token: string, folderId: string = 'root') => {
+  const fetchDriveFiles = async (token?: string | null, folderId: string = 'root') => {
     setIsLoadingDrive(true);
     try {
-      const files = await listDriveFiles(token, folderId);
+      const files = await runWithDriveAuth((tok) => listDriveFiles(tok, folderId), { tokenOverride: token });
       setDriveFiles(files);
     } catch (err: any) {
-      console.error(err);
+      if (err?.code !== 'NO_DRIVE_AUTH') {
+        console.error(err);
+      }
     } finally {
       setIsLoadingDrive(false);
     }
   };
+
+  // Track estimated remaining lifetime of the active Google Drive OAuth token
+  useEffect(() => {
+    const syncRemaining = () => {
+      const meta = getDriveTokenMeta();
+      setDriveSessionRemainingMin(meta ? meta.remainingMinutes : null);
+    };
+    syncRemaining();
+    const timer = window.setInterval(syncRemaining, 30_000);
+    return () => window.clearInterval(timer);
+  }, [driveToken]);
 
   useEffect(() => {
     // Initialize Google Auth state listener
@@ -1684,38 +1893,32 @@ export default function App() {
           if (stateObj.action === 'open' && Array.isArray(stateObj.ids) && stateObj.ids.length > 0) {
             const fileId = stateObj.ids[0];
             setIsLoadingDrive(true);
-            
-            // Fetch metadata first to get name and mimeType
-            const metaRes = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?fields=id,name,mimeType`, {
-              headers: { Authorization: `Bearer ${driveToken}` },
+            const resolved = await resolveAndReadDriveReference(fileId, driveToken, { lang, allowRawId: true });
+            openBuffer({
+              filename: resolved.filename,
+              content: resolved.content,
+              format: resolved.format,
+              source: 'drive',
+              driveFileId: resolved.fileId,
+              posixPath: null,
             });
-            let name = 'file_drive.txt';
-            let mimeType: string | undefined = undefined;
-            if (metaRes.ok) {
-              const metaData = await metaRes.json();
-              name = metaData.name || 'file_drive.txt';
-              mimeType = metaData.mimeType;
-            }
-
-            const fileContent = await readFromDrive(driveToken, fileId, mimeType, name);
-            setContent(fileContent);
-            setFilename(name);
-            setActiveDriveFileId(fileId);
-            const ext = name.split('.').pop()?.toLowerCase() || 'txt';
-            const formatMap: Record<string, FileFormat> = {
-              txt: 'txt', md: 'md', docx: 'docx', json: 'json', xml: 'xml', py: 'py', kt: 'kt', js: 'js', ts: 'ts', sh: 'bash', bash: 'bash', tex: 'tex', java: 'java', c: 'c', cpp: 'cpp', ly: 'ly', lilypond: 'ly', html: 'html', htm: 'html', css: 'css', sql: 'sql', rs: 'rs', go: 'go'
-            };
-            setFormat(mimeType === 'application/vnd.google-apps.document' ? 'md' : (formatMap[ext] || 'txt'));
-            
+            setActiveDriveReadOnly(resolved.canEdit === false);
             showToast(
-              lang === 'it' 
-                ? `Aperto file da Google Drive: ${name}` 
-                : `Opened file from Google Drive: ${name}`, 
-              'success'
+              resolved.canEdit === false
+                ? lang === 'it'
+                  ? `Aperto "${resolved.filename}" da Google Drive in sola lettura (account senza permessi di modifica).`
+                  : `Opened "${resolved.filename}" from Google Drive in read-only mode (account cannot edit).`
+                : lang === 'it'
+                ? `Aperto file da Google Drive: ${resolved.filename}`
+                : `Opened file from Google Drive: ${resolved.filename}`,
+              resolved.canEdit === false ? 'info' : 'success'
             );
           }
-        } catch (err) {
+        } catch (err: any) {
           console.error('Errore nel parsing del parametro state:', err);
+          if (err?.message) {
+            showToast(err.message, 'error');
+          }
         } finally {
           setIsLoadingDrive(false);
         }
@@ -1724,10 +1927,76 @@ export default function App() {
 
     if (driveToken) {
       handleUrlState();
+      // If a CLI/file-manager Drive open or deferred save was waiting for sign-in (or synced from another window), resume it now
+      const savedPending = (() => {
+        try {
+          return sessionStorage.getItem('livia_pending_drive_launch');
+        } catch {
+          return null;
+        }
+      })();
+      if (pendingDriveBar?.kind === 'save' && pendingDriveBar.savePayload && !pendingDriveBar.isConnecting) {
+        const snap = pendingDriveBar.savePayload;
+        setPendingDriveBar(null);
+        void (async () => {
+          try {
+            const saved = await saveToDrive(
+              driveToken,
+              snap.filename,
+              snap.content,
+              snap.fileId,
+              snap.parentFolderId,
+              snap.mimeType,
+              { force: snap.force, lang }
+            );
+            setActiveDriveFileId(saved.id);
+            setActiveDriveReadOnly(saved.canEdit === false);
+            lastSavedSnapshotRef.current = { filename: saved.name, content: snap.content };
+            if (isMobilePlatformRef.current) {
+              setMobileTabs((prev) => {
+                const next = markMobileTabSaved(prev, activeMobileTabIdRef.current || saved.name, snap.content, {
+                  driveFileId: saved.id,
+                });
+                mobileTabsRef.current = next;
+                return next;
+              });
+            }
+            showToast(
+              lang === 'it'
+                ? `File "${saved.name}" salvato su Google Drive!`
+                : `File "${saved.name}" saved to Google Drive!`,
+              'success'
+            );
+            if (snap.closeAfterSave) {
+              closeLiviaWindow({ afterWrite: true });
+            }
+          } catch (err: any) {
+            if (err?.code === 'DRIVE_CONFLICT' && err?.conflict) {
+              setDriveConflict({
+                ...(err.conflict as DriveConflictInfo),
+                localContent: snap.content,
+                closeAfterSave: snap.closeAfterSave,
+              });
+            } else {
+              if (err?.code === 'DRIVE_READ_ONLY') setActiveDriveReadOnly(true);
+              showToast(err?.message || (lang === 'it' ? 'Errore salvataggio Drive.' : 'Drive save error.'), 'error');
+            }
+          }
+        })();
+        return;
+      }
+
+      const resumeRef = (pendingDriveBar?.kind === 'open' ? pendingDriveBar.rawRef : null) || savedPending;
+      if (resumeRef && !pendingDriveBar?.isConnecting) {
+        try {
+          sessionStorage.removeItem('livia_pending_drive_launch');
+        } catch {}
+        void launchHandlersRef.current.openUrlDrive(resumeRef, driveToken);
+      }
     }
   }, [driveToken]);
 
-  const handleDriveSignIn = async () => {
+  const handleDriveSignIn = async (): Promise<boolean> => {
     if (!isOnline) {
       showToast(
         lang === 'it'
@@ -1735,7 +2004,7 @@ export default function App() {
           : 'Offline mode: Google Drive requires an internet connection.',
         'error'
       );
-      return;
+      return false;
     }
     try {
       if (typeof window !== 'undefined') {
@@ -1747,6 +2016,8 @@ export default function App() {
       if (result) {
         setDriveUser(result.user);
         setDriveToken(result.accessToken);
+        const meta = getDriveTokenMeta();
+        setDriveSessionRemainingMin(meta ? meta.remainingMinutes : 60);
         showToast(
           lang === 'it' 
             ? `Accesso Google Drive eseguito: ${result.user.displayName}` 
@@ -1757,10 +2028,12 @@ export default function App() {
         setCurrentDriveFolderName('Il mio Drive');
         setDriveFolderHistory([]);
         fetchDriveFiles(result.accessToken, 'root');
-        setSidebarTab('drive');
+        return true;
       }
+      return false;
     } catch (err: any) {
       showToast(lang === 'it' ? 'Accesso fallito.' : 'Login failed.', 'error');
+      return false;
     }
   };
 
@@ -1780,39 +2053,96 @@ export default function App() {
     }
   };
 
-  const handleSaveToDrive = async () => {
-    const effectiveToken = driveToken || getAccessToken();
-    if (!effectiveToken) {
-      showToast(lang === 'it' ? 'Devi prima accedere a Google Drive.' : 'You must first log in to Google Drive.', 'error');
-      setSidebarTab('drive');
+  // Keep header Read-Only badge synced whenever active Drive file changes (including Mobile tab switches)
+  useEffect(() => {
+    if (!activeDriveFileId) {
+      setActiveDriveReadOnly(false);
       return;
     }
+    const info = getActiveDriveInfoById(activeDriveFileId) || getActiveDriveInfoForFilename(filename);
+    setActiveDriveReadOnly(info?.canEdit === false);
+  }, [activeDriveFileId, filename]);
 
+  const handleSaveToDrive = async () => {
     setIsLoadingDrive(true);
     try {
-      const driveInfo = getActiveDriveInfoForFilename(filename);
-      const targetId = activeDriveFileId || driveInfo?.fileId || null;
-      const res = await saveToDrive(
-        effectiveToken,
-        filename,
-        content,
-        targetId,
-        currentDriveFolderId === 'root' ? null : currentDriveFolderId,
-        driveInfo?.mimeType
+      const targetId = activeDriveFileId || getActiveDriveInfoForFilename(filename)?.fileId || null;
+      const driveInfo = (targetId ? getActiveDriveInfoById(targetId) : null) || getActiveDriveInfoForFilename(filename);
+      const targetParent = driveInfo?.parentFolderId || (currentDriveFolderId === 'root' ? null : currentDriveFolderId);
+      const res = await runWithDriveAuth((tok) =>
+        saveToDrive(
+          tok,
+          filename,
+          content,
+          targetId,
+          targetParent,
+          driveInfo?.mimeType,
+          { force: false, lang }
+        )
       );
       setActiveDriveFileId(res.id);
+      setActiveDriveReadOnly(res.canEdit === false);
+      lastSavedSnapshotRef.current = { filename: res.name, content: sanitizeText(content) };
+      if (isMobilePlatformRef.current) {
+        setMobileTabs((prev) => {
+          const next = markMobileTabSaved(prev, activeMobileTabIdRef.current || filename, content, {
+            driveFileId: res.id,
+          });
+          mobileTabsRef.current = next;
+          return next;
+        });
+      }
       showToast(
-        lang === 'it' 
-          ? `File "${res.name}" salvato con successo su Google Drive!` 
-          : `File "${res.name}" successfully saved to Google Drive!`, 
+        lang === 'it'
+          ? `File "${res.name}" salvato con successo su Google Drive!`
+          : `File "${res.name}" successfully saved to Google Drive!`,
         'success'
       );
-      fetchDriveFiles(effectiveToken, currentDriveFolderId);
+      fetchDriveFiles(null, currentDriveFolderId);
     } catch (err: any) {
+      if (err?.code === 'DRIVE_CONFLICT' && err?.conflict) {
+        setDriveConflict({
+          ...(err.conflict as DriveConflictInfo),
+          localContent: sanitizeText(content),
+          closeAfterSave: false,
+        });
+        return;
+      }
+      if (err?.code === 'DRIVE_READ_ONLY') {
+        setActiveDriveReadOnly(true);
+      }
+      if (err?.code === 'NO_DRIVE_AUTH') {
+        const targetId = activeDriveFileId || getActiveDriveInfoForFilename(filename)?.fileId || null;
+        const driveInfo = (targetId ? getActiveDriveInfoById(targetId) : null) || getActiveDriveInfoForFilename(filename);
+        setPendingDriveBar({
+          kind: 'save',
+          fileId: targetId || filename,
+          rawRef: filename,
+          reason: 'expired',
+          isConnecting: false,
+          savePayload: {
+            filename,
+            content: sanitizeText(content),
+            fileId: targetId,
+            parentFolderId: driveInfo?.parentFolderId || (currentDriveFolderId === 'root' ? null : currentDriveFolderId),
+            mimeType: driveInfo?.mimeType,
+            force: false,
+            closeAfterSave: false,
+          },
+        });
+        showToast(
+          lang === 'it'
+            ? 'Sessione Google Drive scaduta: clicca "Riconnetti e salva" nella barra in alto.'
+            : 'Google Drive session expired: click "Reconnect & save" in the top banner.',
+          'info'
+        );
+        return;
+      }
       showToast(
-        lang === 'it' 
-          ? 'Errore durante il salvataggio su Google Drive.' 
-          : 'Error saving to Google Drive.', 
+        err?.message ||
+          (lang === 'it'
+            ? 'Errore durante il salvataggio su Google Drive.'
+            : 'Error saving to Google Drive.'),
         'error'
       );
     } finally {
@@ -1821,7 +2151,7 @@ export default function App() {
   };
 
   const handleNavigateIntoFolder = async (folderId: string, folderName: string) => {
-    if (!driveToken || isLoadingDrive || folderId === currentDriveFolderId) return;
+    if (isLoadingDrive || folderId === currentDriveFolderId) return;
     setIsLoadingDrive(true);
     try {
       if (currentDriveFolderId !== 'root') {
@@ -1836,7 +2166,7 @@ export default function App() {
       }
       setCurrentDriveFolderId(folderId);
       setCurrentDriveFolderName(folderName);
-      await fetchDriveFiles(driveToken, folderId);
+      await fetchDriveFiles(null, folderId);
     } catch (err: any) {
       showToast(lang === 'it' ? 'Errore durante la navigazione della cartella.' : 'Error navigating folder.', 'error');
     } finally {
@@ -1845,7 +2175,7 @@ export default function App() {
   };
 
   const handleNavigateBack = async () => {
-    if (!driveToken || isLoadingDrive) return;
+    if (isLoadingDrive) return;
     if (driveFolderHistory.length === 0) {
       if (currentDriveFolderId !== 'root') {
         await handleNavigateToRoot();
@@ -1858,7 +2188,7 @@ export default function App() {
       setDriveFolderHistory(prev => prev.slice(0, -1));
       setCurrentDriveFolderId(parent.id);
       setCurrentDriveFolderName(parent.name);
-      await fetchDriveFiles(driveToken, parent.id);
+      await fetchDriveFiles(null, parent.id);
     } catch (err: any) {
       showToast(lang === 'it' ? 'Errore durante il ritorno alla cartella precedente.' : 'Error navigating back.', 'error');
     } finally {
@@ -1867,7 +2197,6 @@ export default function App() {
   };
 
   const handleNavigateToHistoryFolder = async (index: number) => {
-    if (!driveToken) return;
     setIsLoadingDrive(true);
     try {
       const targetFolder = driveFolderHistory[index];
@@ -1875,7 +2204,7 @@ export default function App() {
       setDriveFolderHistory(newHistory);
       setCurrentDriveFolderId(targetFolder.id);
       setCurrentDriveFolderName(targetFolder.name);
-      await fetchDriveFiles(driveToken, targetFolder.id);
+      await fetchDriveFiles(null, targetFolder.id);
     } catch (err: any) {
       showToast(lang === 'it' ? 'Errore durante la navigazione della cartella.' : 'Error navigating folder.', 'error');
     } finally {
@@ -1884,13 +2213,12 @@ export default function App() {
   };
 
   const handleNavigateToRoot = async () => {
-    if (!driveToken) return;
     setIsLoadingDrive(true);
     try {
       setDriveFolderHistory([]);
       setCurrentDriveFolderId('root');
       setCurrentDriveFolderName('Il mio Drive');
-      await fetchDriveFiles(driveToken, 'root');
+      await fetchDriveFiles(null, 'root');
     } catch (err: any) {
       showToast(lang === 'it' ? 'Errore durante il ritorno alla cartella radice.' : 'Error navigating to root.', 'error');
     } finally {
@@ -1900,58 +2228,82 @@ export default function App() {
 
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!driveToken || !newDriveFolderName.trim()) return;
+    if (!newDriveFolderName.trim()) return;
     const fName = newDriveFolderName.trim();
     setIsLoadingDrive(true);
     try {
-      await createDriveFolder(driveToken, fName, currentDriveFolderId === 'root' ? null : currentDriveFolderId);
+      await runWithDriveAuth((tok) =>
+        createDriveFolder(tok, fName, currentDriveFolderId === 'root' ? null : currentDriveFolderId)
+      );
       setNewDriveFolderName('');
       showToast(lang === 'it' ? `Cartella "${fName}" creata con successo!` : `Folder "${fName}" created successfully!`, 'success');
-      await fetchDriveFiles(driveToken, currentDriveFolderId);
+      await fetchDriveFiles(null, currentDriveFolderId);
     } catch (err: any) {
-      showToast(lang === 'it' ? 'Errore nella creazione della cartella.' : 'Error creating folder.', 'error');
+      showToast(
+        err?.message || (lang === 'it' ? 'Errore nella creazione della cartella.' : 'Error creating folder.'),
+        'error'
+      );
     } finally {
       setIsLoadingDrive(false);
     }
   };
 
   const handleOpenDriveFile = async (file: DriveFile) => {
-    const effectiveToken = driveToken || getAccessToken();
-    if (!effectiveToken) return;
     setIsLoadingDrive(true);
     try {
-      const fileContent = await readFromDrive(effectiveToken, file.id, file.mimeType, file.name);
-      const ext = file.name.split('.').pop()?.toLowerCase() || 'txt';
-      const formatMap: Record<string, FileFormat> = {
-        txt: 'txt', md: 'md', docx: 'docx', json: 'json', xml: 'xml', py: 'py', kt: 'kt', js: 'js', ts: 'ts', sh: 'bash', bash: 'bash', tex: 'tex', java: 'java', c: 'c', cpp: 'cpp', ly: 'ly', lilypond: 'ly', html: 'html', htm: 'html', css: 'css', sql: 'sql', rs: 'rs', go: 'go'
-      };
-      const targetFormat: FileFormat = file.mimeType === 'application/vnd.google-apps.document' ? 'md' : (formatMap[ext] || 'txt');
+      // Immediately block .docx and proprietary non-text Google formats (Sheets, Slides, Forms, etc.)
+      assertSupportedDriveFile(file.mimeType, file.name, lang);
+
+      // Fetch fresh remote metadata & content with transparent silent refresh + 401 retry
+      const { meta, fileContent } = await runWithDriveAuth(async (tok) => {
+        const fetchedMeta = await fetchDriveFileMetadata(tok, file.id, lang);
+        assertSupportedDriveFile(fetchedMeta.mimeType, fetchedMeta.name || file.name, lang);
+        const resolvedName = fetchedMeta.name || file.name;
+        const resolvedMime = fetchedMeta.mimeType || file.mimeType;
+        const contentStr = await readFromDrive(tok, fetchedMeta.id, resolvedMime, resolvedName, lang);
+        return { meta: fetchedMeta, fileContent: contentStr };
+      });
+
+      const resolvedName = meta.name || file.name;
+      const resolvedMime = meta.mimeType || file.mimeType;
+      const targetFormat: FileFormat = detectFormatFromDriveMeta(resolvedName, resolvedMime);
+      const parentFolderId =
+        (meta.parents && meta.parents[0]) ||
+        (file.parents && file.parents[0]) ||
+        (currentDriveFolderId === 'root' ? null : currentDriveFolderId);
 
       registerActiveDriveFile({
-        fileId: file.id,
-        filename: file.name,
-        mimeType: file.mimeType,
-        rawInput: `gdrive:${file.id}`,
+        fileId: meta.id,
+        filename: resolvedName,
+        mimeType: resolvedMime,
+        rawInput: `gdrive:${meta.id}`,
+        baseModifiedTime: meta.modifiedTime || file.modifiedTime || null,
+        baseVersion: meta.version || file.version || null,
+        headRevisionId: meta.headRevisionId || file.headRevisionId || null,
+        canEdit: meta.canEdit,
+        parentFolderId,
       });
       addRecentDriveRef({
-        fileId: file.id,
-        filename: file.name,
-        mimeType: file.mimeType,
-        rawInput: `gdrive:${file.id}`,
+        fileId: meta.id,
+        filename: resolvedName,
+        mimeType: resolvedMime,
+        rawInput: `gdrive:${meta.id}`,
       });
 
       openBuffer({
-        filename: file.name,
+        filename: resolvedName,
         content: fileContent,
         format: targetFormat,
         source: 'drive',
-        driveFileId: file.id,
+        driveFileId: meta.id,
         posixPath: null,
       });
+      setActiveDriveReadOnly(meta.canEdit === false);
 
       // Add to virtualFiles and sync lvarc if applicable
-      const isLvarcFile = file.name === '.lvarc' || file.name.endsWith('.lvarc') || file.name.endsWith('.lvarc.txt');
-      const targetVirtualName = isLvarcFile ? '.lvarc' : file.name;
+      const isLvarcFile =
+        resolvedName === '.lvarc' || resolvedName.endsWith('.lvarc') || resolvedName.endsWith('.lvarc.txt');
+      const targetVirtualName = isLvarcFile ? '.lvarc' : resolvedName;
 
       if (isLvarcFile) {
         reloadLvarc(fileContent);
@@ -1967,16 +2319,21 @@ export default function App() {
       });
 
       showToast(
-        lang === 'it' 
-          ? `File "${file.name}" caricato da Google Drive (ID: ${file.id}).` 
-          : `File "${file.name}" loaded from Google Drive (ID: ${file.id}).`, 
-        'success'
+        meta.canEdit === false
+          ? lang === 'it'
+            ? `Aperto "${resolvedName}" da Google Drive in sola lettura (account senza permessi di modifica).`
+            : `Opened "${resolvedName}" from Google Drive in read-only mode (account cannot edit).`
+          : lang === 'it'
+          ? `File "${resolvedName}" caricato da Google Drive (ID: ${meta.id}).`
+          : `File "${resolvedName}" loaded from Google Drive (ID: ${meta.id}).`,
+        meta.canEdit === false ? 'info' : 'success'
       );
     } catch (err: any) {
       showToast(
-        lang === 'it' 
-          ? 'Errore durante l\'apertura del file da Google Drive.' 
-          : 'Error opening file from Google Drive.', 
+        err?.message ||
+          (lang === 'it'
+            ? "Errore durante l'apertura del file da Google Drive."
+            : 'Error opening file from Google Drive.'),
         'error'
       );
     } finally {
@@ -2315,36 +2672,89 @@ export default function App() {
   const handleSaveFile = async () => {
     try {
       // 1. Check if current file is linked to Google Drive
-      const driveInfo = getActiveDriveInfoForFilename(filename);
-      const effectiveDriveId = activeDriveFileId || driveInfo?.fileId;
-      const effectiveToken = driveToken || getAccessToken();
-      if (effectiveDriveId && effectiveToken) {
-        const saved = await saveToDrive(
-          effectiveToken,
-          filename,
-          content,
-          effectiveDriveId,
-          currentDriveFolderId === 'root' ? null : currentDriveFolderId,
-          driveInfo?.mimeType
-        );
-        setActiveDriveFileId(saved.id);
-        lastSavedSnapshotRef.current = { filename, content };
-        if (isMobilePlatformRef.current) {
-          setMobileTabs((prev) => {
-            const next = markMobileTabSaved(prev, activeMobileTabIdRef.current || filename, content, {
-              driveFileId: saved.id,
+      const effectiveDriveId = activeDriveFileId || getActiveDriveInfoForFilename(filename)?.fileId;
+      const driveInfo =
+        (effectiveDriveId ? getActiveDriveInfoById(effectiveDriveId) : null) ||
+        getActiveDriveInfoForFilename(filename);
+      if (effectiveDriveId) {
+        const targetParent =
+          driveInfo?.parentFolderId || (currentDriveFolderId === 'root' ? null : currentDriveFolderId);
+        try {
+          const saved = await runWithDriveAuth((tok) =>
+            saveToDrive(
+              tok,
+              filename,
+              content,
+              effectiveDriveId,
+              targetParent,
+              driveInfo?.mimeType,
+              { force: false, lang }
+            )
+          );
+          setActiveDriveFileId(saved.id);
+          setActiveDriveReadOnly(saved.canEdit === false);
+          lastSavedSnapshotRef.current = { filename, content };
+          if (isMobilePlatformRef.current) {
+            setMobileTabs((prev) => {
+              const next = markMobileTabSaved(prev, activeMobileTabIdRef.current || filename, content, {
+                driveFileId: saved.id,
+              });
+              mobileTabsRef.current = next;
+              return next;
             });
-            mobileTabsRef.current = next;
-            return next;
-          });
+          }
+          showToast(
+            lang === 'it'
+              ? `File "${saved.name}" sovrascritto direttamente su Google Drive (ID: ${saved.id}).`
+              : `File "${saved.name}" overwritten directly on Google Drive (ID: ${saved.id}).`,
+            'success'
+          );
+          return;
+        } catch (err: any) {
+          if (err?.code === 'DRIVE_CONFLICT' && err?.conflict) {
+            setDriveConflict({
+              ...(err.conflict as DriveConflictInfo),
+              localContent: sanitizeText(content),
+              closeAfterSave: false,
+            });
+            return;
+          }
+          if (err?.code === 'DRIVE_READ_ONLY') {
+            setActiveDriveReadOnly(true);
+            showToast(err.message, 'error');
+            return;
+          }
+          if (err?.code === 'NO_DRIVE_AUTH') {
+            setPendingDriveBar({
+              kind: 'save',
+              fileId: effectiveDriveId,
+              rawRef: filename,
+              reason: 'expired',
+              isConnecting: false,
+              savePayload: {
+                filename,
+                content: sanitizeText(content),
+                fileId: effectiveDriveId,
+                parentFolderId: targetParent,
+                mimeType: driveInfo?.mimeType,
+                force: false,
+                closeAfterSave: false,
+              },
+            });
+            showToast(
+              lang === 'it'
+                ? 'Sessione Google Drive scaduta: clicca "Riconnetti e salva" nella barra in alto.'
+                : 'Google Drive session expired: click "Reconnect & save" in the top banner.',
+              'info'
+            );
+            return;
+          }
+          if (err?.code === 'UNSUPPORTED_DRIVE_DOCX' || err?.code === 'UNSUPPORTED_GOOGLE_MIME') {
+            showToast(err.message, 'error');
+            return;
+          }
+          throw err;
         }
-        showToast(
-          lang === 'it'
-            ? `File "${saved.name}" sovrascritto direttamente su Google Drive (ID: ${saved.id}).`
-            : `File "${saved.name}" overwritten directly on Google Drive (ID: ${saved.id}).`,
-          'success'
-        );
-        return;
       }
 
       // 2. Check if current file is linked to a writable local POSIX file
@@ -2483,7 +2893,9 @@ export default function App() {
 
   const handleExecutePosixAction = async (posixPathOrDriveRef: string, action: PosixActionType) => {
     if (isDriveReferenceLike(posixPathOrDriveRef)) {
-      const resolved = await resolveAndReadDriveReference(posixPathOrDriveRef, driveToken);
+      const resolved = await runWithDriveAuth((tok) =>
+        resolveAndReadDriveReference(posixPathOrDriveRef, tok, { lang })
+      );
       if (action === 'open') {
         setFileHistory(prev => [...prev, filename]);
         setVirtualFiles(prev => {
@@ -2508,11 +2920,16 @@ export default function App() {
           driveFileId: resolved.fileId,
           posixPath: null,
         });
+        setActiveDriveReadOnly(resolved.canEdit === false);
         showToast(
-          lang === 'it'
+          resolved.canEdit === false
+            ? lang === 'it'
+              ? `Aperto "${resolved.filename}" da Google Drive in sola lettura (account senza permessi di modifica).`
+              : `Opened "${resolved.filename}" from Google Drive in read-only mode (account cannot edit).`
+            : lang === 'it'
             ? `Aperto "${resolved.filename}" da Google Drive (ID: ${resolved.fileId}).`
             : `Opened "${resolved.filename}" from Google Drive (ID: ${resolved.fileId}).`,
-          'success'
+          resolved.canEdit === false ? 'info' : 'success'
         );
       } else if (action === 'read') {
         window.dispatchEvent(new CustomEvent('livia-insert-below-cursor', { detail: { text: resolved.content } }));
@@ -2674,14 +3091,127 @@ export default function App() {
     }
   };
 
+  // Open a Google Drive file passed via CLI / Drive File Manager URL (?drive=<id> or ?file=gdrive:<id>)
+  const openExternalDriveFile = async (rawDriveRef: string, tokenOverride?: string | null) => {
+    const cleanedRef = (rawDriveRef || '').trim();
+    const parsedId = extractDriveFileId(cleanedRef) || cleanedRef;
+    if (!parsedId) {
+      isInitialUrlLaunchPendingRef.current = false;
+      return;
+    }
+
+    if (!navigator.onLine) {
+      isInitialUrlLaunchPendingRef.current = false;
+      showToast(
+        lang === 'it'
+          ? 'Modalità offline: impossibile aprire file Google Drive senza connessione internet.'
+          : 'Offline mode: cannot open Google Drive files without an internet connection.',
+        'error'
+      );
+      return;
+    }
+
+    setIsLoadingDrive(true);
+    try {
+      let resolved;
+      try {
+        resolved = await runWithDriveAuth(
+          (tok) => resolveAndReadDriveReference(cleanedRef, tok, { lang, allowRawId: true }),
+          { tokenOverride }
+        );
+      } catch (err: any) {
+        if (err?.code === 'NO_DRIVE_AUTH') {
+          isInitialUrlLaunchPendingRef.current = false;
+          setPendingDriveBar({
+            kind: 'open',
+            fileId: parsedId,
+            rawRef: cleanedRef,
+            reason: driveUser ? 'expired' : 'auth_required',
+            isConnecting: false,
+          });
+          showToast(
+            lang === 'it'
+              ? 'Sessione Google Drive richiesta: clicca "Accedi e apri" nella barra in alto.'
+              : 'Google Drive sign-in required: click "Sign in & open" in the top banner.',
+            'info'
+          );
+          return;
+        }
+        throw err;
+      }
+
+      setPendingDriveBar(null);
+      setPendingPosixBar(null);
+      try {
+        sessionStorage.removeItem('livia_pending_drive_launch');
+      } catch {}
+
+      setVirtualFiles((prev) => {
+        const exists = prev.some((f) => f.name.toLowerCase() === resolved.filename.toLowerCase());
+        if (exists) {
+          return prev.map((f) =>
+            f.name.toLowerCase() === resolved.filename.toLowerCase()
+              ? { ...f, content: resolved.content, format: resolved.format }
+              : f
+          );
+        }
+        return [...prev, { name: resolved.filename, format: resolved.format, content: resolved.content }];
+      });
+
+      isInitialUrlLaunchPendingRef.current = false;
+      openBuffer({
+        filename: resolved.filename,
+        content: resolved.content,
+        format: resolved.format,
+        source: 'drive',
+        driveFileId: resolved.fileId,
+        posixPath: null,
+      });
+      setActiveDriveReadOnly(resolved.canEdit === false);
+
+      if (
+        resolved.filename === '.lvarc' ||
+        resolved.filename.endsWith('.lvarc') ||
+        resolved.filename.endsWith('.lvarc.txt')
+      ) {
+        reloadLvarc(resolved.content);
+      }
+
+      showToast(
+        resolved.canEdit === false
+          ? lang === 'it'
+            ? `Aperto "${resolved.filename}" da Google Drive in sola lettura (account senza permessi di modifica).`
+            : `Opened "${resolved.filename}" from Google Drive in read-only mode (account cannot edit).`
+          : lang === 'it'
+          ? `Aperto "${resolved.filename}" da Google Drive (:w salva direttamente su Drive).`
+          : `Opened "${resolved.filename}" from Google Drive (:w saves directly to Drive).`,
+        resolved.canEdit === false ? 'info' : 'success'
+      );
+    } catch (err: any) {
+      isInitialUrlLaunchPendingRef.current = false;
+      setPendingDriveBar(null);
+      showToast(
+        err?.message ||
+          (lang === 'it'
+            ? `Impossibile aprire il file Google Drive (ID: ${parsedId}).`
+            : `Cannot open Google Drive file (ID: ${parsedId}).`),
+        'error'
+      );
+    } finally {
+      setIsLoadingDrive(false);
+    }
+  };
+
   // Always keep fresh callbacks for window.launchQueue
   const launchHandlersRef = useRef({
     openHandles: openLaunchedFileHandles,
     openUrlPath: openExternalFilePath,
+    openUrlDrive: openExternalDriveFile,
   });
   launchHandlersRef.current = {
     openHandles: openLaunchedFileHandles,
     openUrlPath: openExternalFilePath,
+    openUrlDrive: openExternalDriveFile,
   };
   const lastHandledUrlLaunchRef = useRef<string | null>(null);
 
@@ -2689,7 +3219,7 @@ export default function App() {
     try {
       const url = new URL(window.location.href);
       let changed = false;
-      for (const k of ['file', 'path', 'open', 'e', 'win', 'sudoTarget']) {
+      for (const k of ['file', 'path', 'open', 'e', 'drive', 'gdrive', 'win', 'sudoTarget']) {
         if (url.searchParams.has(k)) {
           url.searchParams.delete(k);
           changed = true;
@@ -2700,7 +3230,7 @@ export default function App() {
         if (hashClean.includes('=')) {
           const hp = new URLSearchParams(hashClean);
           let hashChanged = false;
-          for (const k of ['file', 'path', 'open', 'e', 'win', 'sudoTarget', 'bridgePort', 'bridgeToken', 'bridgeFullFs']) {
+          for (const k of ['file', 'path', 'open', 'e', 'drive', 'gdrive', 'win', 'sudoTarget', 'bridgePort', 'bridgeToken', 'bridgeFullFs']) {
             if (hp.has(k)) {
               hp.delete(k);
               hashChanged = true;
@@ -2744,7 +3274,7 @@ export default function App() {
     };
   }, []);
 
-  // PWA File Handling API (launchQueue) + URL ?file=/path/to/file launch support
+  // PWA File Handling API (launchQueue) + URL ?file= / ?drive= launch support
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -2755,6 +3285,25 @@ export default function App() {
       if (rawUrl && rawUrl !== window.location.href) {
         bootstrapLocalBridgeFromUrlHash(rawUrl);
       }
+
+      // 1. Check for Google Drive launch (?drive=<id>, #drive=<id>, or ?file=gdrive:<id>)
+      const driveRef = extractLaunchDriveRefFromUrl(rawUrl);
+      if (driveRef) {
+        const launchKey = `drive|${driveRef}`;
+        if (lastHandledUrlLaunchRef.current === launchKey) return true;
+        lastHandledUrlLaunchRef.current = launchKey;
+        cleanFileParamsFromAddressBar();
+        launchHandlersRef.current.openUrlDrive(driveRef).finally(() => {
+          setTimeout(() => {
+            if (lastHandledUrlLaunchRef.current === launchKey) {
+              lastHandledUrlLaunchRef.current = null;
+            }
+          }, 1200);
+        });
+        return true;
+      }
+
+      // 2. Local POSIX file launch (?file=/path/to/file)
       const targetPath = extractLaunchFilePathFromUrl(rawUrl);
       if (!targetPath) return false;
       const sudoTarget = extractSudoTargetFromUrl(rawUrl);
@@ -2784,7 +3333,7 @@ export default function App() {
       });
     }
 
-    // Also handle direct URL launches (?file=, ?path=, ?open=, ?e=) outside launchQueue
+    // Also handle direct URL launches (?drive=, ?file=, ?path=, ?open=, ?e=) outside launchQueue
     triggerUrlPath(window.location.href);
 
     const onHashChange = () => {
@@ -2969,6 +3518,8 @@ export default function App() {
         }}
         activePosixPath={activePosixPath}
         activeSudoTarget={activeSudoTarget}
+        activeDriveReadOnly={activeDriveReadOnly}
+        activeDriveUserEmail={driveUser?.email || null}
         isOnline={isOnline}
         isMobilePlatform={isMobilePlatform}
         mobileTabs={mobileTabs}
@@ -3084,6 +3635,153 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {/* Slim 1-click Google Drive reconnect banner for CLI (?drive=<id>) & deferred saves (:w/:wq) */}
+          {pendingDriveBar && (
+            <div
+              id="pending-drive-auth-banner"
+              className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-blue-50 dark:bg-blue-950/45 border-b border-blue-200 dark:border-blue-800/60 text-xs shrink-0"
+            >
+              <div className="flex items-center gap-2 min-w-0 text-blue-950 dark:text-blue-100">
+                <Cloud size={14} className="text-blue-600 dark:text-[#8AB4F8] shrink-0" />
+                <span className="truncate font-mono text-[11px]">
+                  {pendingDriveBar.kind === 'save'
+                    ? lang === 'it'
+                      ? `Sessione Google Drive scaduta — riconnetti per salvare "${pendingDriveBar.savePayload?.filename || pendingDriveBar.rawRef}"`
+                      : `Google Drive session expired — reconnect to save "${pendingDriveBar.savePayload?.filename || pendingDriveBar.rawRef}"`
+                    : pendingDriveBar.reason === 'expired'
+                    ? lang === 'it'
+                      ? `Sessione Google Drive scaduta — accedi per aprire il file (${pendingDriveBar.fileId.slice(0, 14)}${pendingDriveBar.fileId.length > 14 ? '…' : ''})`
+                      : `Google Drive session expired — sign in to open file (${pendingDriveBar.fileId.slice(0, 14)}${pendingDriveBar.fileId.length > 14 ? '…' : ''})`
+                    : lang === 'it'
+                    ? `Accesso Google Drive richiesto per aprire il file (${pendingDriveBar.fileId.slice(0, 14)}${pendingDriveBar.fileId.length > 14 ? '…' : ''})`
+                    : `Google Drive sign-in required to open file (${pendingDriveBar.fileId.slice(0, 14)}${pendingDriveBar.fileId.length > 14 ? '…' : ''})`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  id="pending-drive-signin-btn"
+                  disabled={pendingDriveBar.isConnecting}
+                  onClick={async () => {
+                    const target = pendingDriveBar;
+                    if (!target) return;
+                    setPendingDriveBar((prev) => (prev ? { ...prev, isConnecting: true } : null));
+                    if (target.kind === 'open') {
+                      try {
+                        sessionStorage.setItem('livia_pending_drive_launch', target.rawRef);
+                      } catch {}
+                    }
+                    try {
+                      const authRes = await googleSignIn();
+                      if (authRes?.accessToken) {
+                        setDriveUser(authRes.user);
+                        setDriveToken(authRes.accessToken);
+                        if (target.kind === 'save' && target.savePayload) {
+                          const snap = target.savePayload;
+                          setPendingDriveBar(null);
+                          try {
+                            const saved = await saveToDrive(
+                              authRes.accessToken,
+                              snap.filename,
+                              snap.content,
+                              snap.fileId,
+                              snap.parentFolderId,
+                              snap.mimeType,
+                              { force: snap.force, lang }
+                            );
+                            setActiveDriveFileId(saved.id);
+                            setActiveDriveReadOnly(saved.canEdit === false);
+                            lastSavedSnapshotRef.current = { filename: saved.name, content: snap.content };
+                            if (isMobilePlatformRef.current) {
+                              setMobileTabs((prev) => {
+                                const next = markMobileTabSaved(
+                                  prev,
+                                  activeMobileTabIdRef.current || saved.name,
+                                  snap.content,
+                                  { driveFileId: saved.id }
+                                );
+                                mobileTabsRef.current = next;
+                                return next;
+                              });
+                            }
+                            showToast(
+                              lang === 'it'
+                                ? `File "${saved.name}" salvato su Google Drive!`
+                                : `File "${saved.name}" saved to Google Drive!`,
+                              'success'
+                            );
+                            if (snap.closeAfterSave) {
+                              closeLiviaWindow({ afterWrite: true });
+                            }
+                          } catch (saveErr: any) {
+                            if (saveErr?.code === 'DRIVE_CONFLICT' && saveErr?.conflict) {
+                              setDriveConflict({
+                                ...(saveErr.conflict as DriveConflictInfo),
+                                localContent: snap.content,
+                                closeAfterSave: snap.closeAfterSave,
+                              });
+                            } else {
+                              if (saveErr?.code === 'DRIVE_READ_ONLY') setActiveDriveReadOnly(true);
+                              showToast(
+                                saveErr?.message ||
+                                  (lang === 'it'
+                                    ? 'Errore durante il salvataggio su Google Drive.'
+                                    : 'Error saving to Google Drive.'),
+                                'error'
+                              );
+                            }
+                          }
+                        } else {
+                          await openExternalDriveFile(target.rawRef, authRes.accessToken);
+                        }
+                      } else {
+                        setPendingDriveBar((prev) => (prev ? { ...prev, isConnecting: false } : null));
+                      }
+                    } catch (err: any) {
+                      setPendingDriveBar((prev) => (prev ? { ...prev, isConnecting: false } : null));
+                      showToast(
+                        err?.message ||
+                          (lang === 'it'
+                            ? 'Accesso Google Drive annullato o non riuscito.'
+                            : 'Google Drive sign-in cancelled or failed.'),
+                        'error'
+                      );
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-[11px] shadow-xs active:scale-95 transition-all cursor-pointer"
+                >
+                  <Cloud size={12} />
+                  <span>
+                    {pendingDriveBar.isConnecting
+                      ? lang === 'it'
+                        ? 'Connessione...'
+                        : 'Connecting...'
+                      : pendingDriveBar.kind === 'save'
+                      ? lang === 'it'
+                        ? 'Riconnetti e salva'
+                        : 'Reconnect & save'
+                      : lang === 'it'
+                      ? 'Accedi e apri'
+                      : 'Sign in & open'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      sessionStorage.removeItem('livia_pending_drive_launch');
+                    } catch {}
+                    setPendingDriveBar(null);
+                  }}
+                  className="p-1 rounded-md text-blue-700/70 dark:text-blue-300/70 hover:text-blue-950 dark:hover:text-white hover:bg-blue-100 dark:hover:bg-blue-900/40 cursor-pointer"
+                  title={lang === 'it' ? 'Chiudi avviso' : 'Dismiss'}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Slim 1-line inline POSIX bar for :e / :r / :tear */}
           {pendingPosixBar && (() => {
@@ -3277,11 +3975,131 @@ export default function App() {
             syntaxHighlightOn={syntaxHighlightOn}
             setSyntaxHighlightOn={setSyntaxHighlightOn}
             onCursorChange={handleEditorCursorChange}
-            onSaveFileState={async (rawName, fileContent) => {
+            onSaveFileState={async (rawName, fileContent, saveOptions) => {
               const cleanName = rawName.replace(/^["']|["']$/g, '').trim();
               const explicitDriveId = extractDriveFileId(cleanName);
               const name = explicitDriveId ? filename : (cleanName.split(/[\/\\]/).pop() || cleanName);
               const val = sanitizeText(fileContent);
+              const forceSave = Boolean(saveOptions?.force);
+              const closeAfterSave = Boolean(saveOptions?.closeAfterSave);
+
+              // 1. Check if saving to Google Drive (via explicit Drive URL/ID in :w <ref> or active Drive file)
+              const isSavingCurrentBuffer = name.toLowerCase() === filename.toLowerCase();
+              const driveInfo =
+                (explicitDriveId ? getActiveDriveInfoById(explicitDriveId) : null) ||
+                (isSavingCurrentBuffer && activeDriveFileId ? getActiveDriveInfoById(activeDriveFileId) : null) ||
+                getActiveDriveInfoForFilename(name);
+              const targetDriveId = explicitDriveId || (isSavingCurrentBuffer ? activeDriveFileId : null) || driveInfo?.fileId || null;
+
+              if (targetDriveId) {
+                const targetParent =
+                  driveInfo?.parentFolderId || (currentDriveFolderId === 'root' ? null : currentDriveFolderId);
+                try {
+                  const savedDrive = await runWithDriveAuth((tok) =>
+                    saveToDrive(
+                      tok,
+                      name,
+                      val,
+                      targetDriveId,
+                      targetParent,
+                      driveInfo?.mimeType,
+                      { force: forceSave, lang }
+                    )
+                  );
+                  setActiveDriveFileId(savedDrive.id);
+                  setActiveDriveReadOnly(savedDrive.canEdit === false);
+                  setVirtualFiles(prev => {
+                    const existing = prev.find(f => f.name.toLowerCase() === name.toLowerCase());
+                    if (existing) {
+                      return prev.map(f => f.name.toLowerCase() === name.toLowerCase() ? { ...f, content: val } : f);
+                    }
+                    const ext = name.split('.').pop()?.toLowerCase() || 'txt';
+                    const formatMap: Record<string, FileFormat> = {
+                      txt: 'txt', md: 'md', docx: 'docx', json: 'json', xml: 'xml', py: 'py', kt: 'kt', js: 'js', ts: 'ts', sh: 'bash', bash: 'bash', tex: 'tex', java: 'java', c: 'c', cpp: 'cpp', ly: 'ly', lilypond: 'ly', html: 'html', htm: 'html', css: 'css', sql: 'sql', rs: 'rs', go: 'go'
+                    };
+                    return [...prev, { name, format: formatMap[ext] || 'txt', content: val }];
+                  });
+                  if (isSavingCurrentBuffer) {
+                    setContent(val);
+                    lastSavedSnapshotRef.current = { filename: name, content: val };
+                  }
+                  if (isMobilePlatformRef.current) {
+                    setMobileTabs((prev) => {
+                      const next = markMobileTabSaved(
+                        prev,
+                        isSavingCurrentBuffer ? activeMobileTabIdRef.current || name : name,
+                        val,
+                        { driveFileId: savedDrive.id }
+                      );
+                      mobileTabsRef.current = next;
+                      return next;
+                    });
+                  }
+                  if (name === '.lvarc') {
+                    reloadLvarc(val);
+                  }
+                  const okMsg =
+                    lang === 'it'
+                      ? `File "${savedDrive.name}" salvato su Google Drive (ID: ${savedDrive.id}).`
+                      : `File "${savedDrive.name}" saved to Google Drive (ID: ${savedDrive.id}).`;
+                  showToast(okMsg, 'success');
+                  return { saved: true, message: okMsg };
+                } catch (err: any) {
+                  if (err?.code === 'DRIVE_CONFLICT' && err?.conflict) {
+                    setDriveConflict({
+                      ...(err.conflict as DriveConflictInfo),
+                      localContent: val,
+                      closeAfterSave,
+                    });
+                    return { saved: false, conflict: true, message: err.message };
+                  }
+                  if (err?.code === 'DRIVE_READ_ONLY') {
+                    setActiveDriveReadOnly(true);
+                    showToast(err.message, 'error');
+                    return { saved: false, readOnly: true, message: err.message };
+                  }
+                  if (err?.code === 'NO_DRIVE_AUTH') {
+                    setPendingDriveBar({
+                      kind: 'save',
+                      fileId: targetDriveId,
+                      rawRef: name,
+                      reason: 'expired',
+                      isConnecting: false,
+                      savePayload: {
+                        filename: name,
+                        content: val,
+                        fileId: targetDriveId,
+                        parentFolderId: targetParent,
+                        mimeType: driveInfo?.mimeType,
+                        force: forceSave,
+                        closeAfterSave,
+                      },
+                    });
+                    const authMsg =
+                      lang === 'it'
+                        ? 'Sessione Google Drive scaduta: clicca "Riconnetti e salva" nella barra in alto.'
+                        : 'Google Drive session expired: click "Reconnect & save" in the top banner.';
+                    showToast(authMsg, 'info');
+                    return { saved: false, message: authMsg };
+                  }
+                  if (
+                    err?.code === 'UNSUPPORTED_DRIVE_DOCX' ||
+                    err?.code === 'UNSUPPORTED_GOOGLE_MIME'
+                  ) {
+                    showToast(err.message, 'error');
+                    return { saved: false, message: err.message };
+                  }
+                  console.warn('Google Drive write error:', err);
+                  const errMsg =
+                    err?.message ||
+                    (lang === 'it'
+                      ? 'Errore durante il salvataggio su Google Drive.'
+                      : 'Error saving to Google Drive.');
+                  showToast(errMsg, 'error');
+                  return { saved: false, message: errMsg };
+                }
+              }
+
               setVirtualFiles(prev => {
                 const existing = prev.find(f => f.name.toLowerCase() === name.toLowerCase());
                 if (existing) {
@@ -3294,7 +4112,7 @@ export default function App() {
                   return [...prev, { name, format: formatMap[ext] || 'txt', content: val }];
                 }
               });
-              if (name.toLowerCase() === filename.toLowerCase()) {
+              if (isSavingCurrentBuffer) {
                 setContent(val);
                 lastSavedSnapshotRef.current = { filename: name, content: val };
               }
@@ -3302,9 +4120,7 @@ export default function App() {
                 setMobileTabs((prev) => {
                   const next = markMobileTabSaved(
                     prev,
-                    name.toLowerCase() === filename.toLowerCase()
-                      ? activeMobileTabIdRef.current || name
-                      : name,
+                    isSavingCurrentBuffer ? activeMobileTabIdRef.current || name : name,
                     val
                   );
                   mobileTabsRef.current = next;
@@ -3313,47 +4129,6 @@ export default function App() {
               }
               if (name === '.lvarc') {
                 reloadLvarc(val);
-              }
-
-              // 1. Check if saving to Google Drive (via explicit Drive URL/ID in :w <ref> or active Drive file)
-              const driveInfo = getActiveDriveInfoForFilename(name);
-              const isSavingCurrentBuffer = name.toLowerCase() === filename.toLowerCase();
-              const targetDriveId = explicitDriveId || driveInfo?.fileId || (isSavingCurrentBuffer ? activeDriveFileId : null);
-              if (targetDriveId) {
-                const effectiveToken = driveToken || getAccessToken();
-                if (effectiveToken) {
-                  try {
-                    const savedDrive = await saveToDrive(
-                      effectiveToken,
-                      name,
-                      val,
-                      targetDriveId,
-                      currentDriveFolderId === 'root' ? null : currentDriveFolderId,
-                      driveInfo?.mimeType
-                    );
-                    setActiveDriveFileId(savedDrive.id);
-                    showToast(
-                      lang === 'it'
-                        ? `File "${savedDrive.name}" sovrascritto su Google Drive (ID: ${savedDrive.id}) e salvato in archivio.`
-                        : `File "${savedDrive.name}" overwritten on Google Drive (ID: ${savedDrive.id}) and saved to workspace.`,
-                      'success'
-                    );
-                    return;
-                  } catch (err) {
-                    console.warn('Google Drive write fallback to virtual workspace:', err);
-                  }
-                } else if (explicitDriveId) {
-                  setInitialPosixModalPath(cleanName);
-                  setInitialPosixModalAction('open');
-                  setIsPosixModalOpen(true);
-                  showToast(
-                    lang === 'it'
-                      ? 'Accedi a Google Drive per sovrascrivere il file remoto.'
-                      : 'Sign in to Google Drive to overwrite the remote file.',
-                    'info'
-                  );
-                  return;
-                }
               }
 
               // 2. Also overwrite original POSIX file on disk if authorized or if a POSIX path was explicitly given to :w
@@ -3377,19 +4152,22 @@ export default function App() {
                       : `File "${name}" overwritten on disk (${diskRes.posixPath}) and saved to workspace.`,
                     'success'
                   );
-                  return;
+                  return { saved: true };
                 }
               } catch (err) {
                 console.warn('POSIX disk write fallback to virtual workspace:', err);
               }
 
               showToast(lang === 'it' ? `File "${name}" salvato nel workspace.` : `File "${name}" saved to workspace.`, 'success');
+              return { saved: true };
             }}
             onReadFileState={async (rawName) => {
               const cleanName = rawName.replace(/^["']|["']$/g, '').trim();
               if (isDriveReferenceLike(cleanName)) {
                 try {
-                  const resolved = await resolveAndReadDriveReference(cleanName, driveToken);
+                  const resolved = await runWithDriveAuth((tok) =>
+                    resolveAndReadDriveReference(cleanName, tok, { lang })
+                  );
                   return resolved.content;
                 } catch (err: any) {
                   if (err?.code === 'NO_DRIVE_AUTH') {
@@ -3573,7 +4351,9 @@ export default function App() {
               const cleanTarget = rawTargetName.replace(/^["']|["']$/g, '').trim();
               if (isDriveReferenceLike(cleanTarget)) {
                 try {
-                  const resolved = await resolveAndReadDriveReference(cleanTarget, driveToken);
+                  const resolved = await runWithDriveAuth((tok) =>
+                    resolveAndReadDriveReference(cleanTarget, tok, { lang })
+                  );
                   return { found: true, name: resolved.filename, content: resolved.content };
                 } catch (err: any) {
                   if (err?.code === 'NO_DRIVE_AUTH') {
@@ -3647,12 +4427,71 @@ export default function App() {
                 return { found: false, name: cleanTarget };
               }
             }}
-            onOpenFileState={async (rawTargetName) => {
-              if (!rawTargetName) return { found: false, name: '' };
-              const cleanTarget = rawTargetName.replace(/^["']|["']$/g, '').trim();
+            onOpenFileState={async (rawTargetName, openOptions) => {
+              const cleanTarget = (rawTargetName || '').replace(/^["']|["']$/g, '').trim();
+
+              // Support :e! to reload the currently open Google Drive file from remote
+              if (
+                openOptions?.forceReload &&
+                activeDriveFileId &&
+                (!cleanTarget || cleanTarget.toLowerCase() === filename.toLowerCase())
+              ) {
+                try {
+                  const resolved = await runWithDriveAuth((tok) =>
+                    resolveAndReadDriveReference(activeDriveFileId, tok, {
+                      lang,
+                      allowRawId: true,
+                    })
+                  );
+                  setDriveConflict(null);
+                  setVirtualFiles(prev =>
+                    prev.map(f =>
+                      f.name.toLowerCase() === resolved.filename.toLowerCase()
+                        ? { ...f, content: resolved.content, format: resolved.format }
+                        : f
+                    )
+                  );
+                  openBuffer({
+                    filename: resolved.filename,
+                    content: resolved.content,
+                    format: resolved.format,
+                    source: 'drive',
+                    driveFileId: resolved.fileId,
+                    posixPath: null,
+                  });
+                  setActiveDriveReadOnly(resolved.canEdit === false);
+                  const msg =
+                    lang === 'it'
+                      ? `Ricaricata l'ultima versione di "${resolved.filename}" da Google Drive.`
+                      : `Reloaded latest version of "${resolved.filename}" from Google Drive.`;
+                  showToast(msg, 'success');
+                  return { found: true, name: resolved.filename, message: msg };
+                } catch (err: any) {
+                  if (err?.code === 'NO_DRIVE_AUTH') {
+                    setPendingDriveBar({
+                      kind: 'open',
+                      fileId: activeDriveFileId,
+                      rawRef: `gdrive:${activeDriveFileId}`,
+                      reason: 'expired',
+                      isConnecting: false,
+                    });
+                  }
+                  const msg =
+                    err?.message ||
+                    (lang === 'it'
+                      ? 'Errore durante il ricaricamento da Google Drive.'
+                      : 'Error reloading from Google Drive.');
+                  showToast(msg, 'error');
+                  return { found: false, name: filename, message: msg };
+                }
+              }
+
+              if (!cleanTarget) return { found: false, name: '' };
               if (isDriveReferenceLike(cleanTarget)) {
                 try {
-                  const resolved = await resolveAndReadDriveReference(cleanTarget, driveToken);
+                  const resolved = await runWithDriveAuth((tok) =>
+                    resolveAndReadDriveReference(cleanTarget, tok, { lang })
+                  );
                   setFileHistory(prev => [...prev, filename]);
                   setVirtualFiles(prev => {
                     const updatedCurr = prev.map(f =>
@@ -3676,8 +4515,13 @@ export default function App() {
                     driveFileId: resolved.fileId,
                     posixPath: null,
                   });
+                  setActiveDriveReadOnly(resolved.canEdit === false);
                   showToast(
-                    lang === 'it'
+                    resolved.canEdit === false
+                      ? lang === 'it'
+                        ? `Aperto "${resolved.filename}" da Google Drive in sola lettura (account senza permessi di modifica).`
+                        : `Opened "${resolved.filename}" from Google Drive in read-only mode (account cannot edit).`
+                      : lang === 'it'
                       ? `Aperto "${resolved.filename}" da Google Drive (ID: ${resolved.fileId}).`
                       : `Opened "${resolved.filename}" from Google Drive (ID: ${resolved.fileId}).`,
                     'info'
@@ -4576,6 +5420,16 @@ export default function App() {
                           </button>
                         </div>
                       </div>
+                      {driveSessionRemainingMin !== null && (
+                        <div className="text-[10px] text-emerald-700 dark:text-emerald-400/90 flex items-center gap-1">
+                          <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          <span>
+                            {lang === 'it'
+                              ? `Sessione attiva · ~${driveSessionRemainingMin} min · rinnovo auto`
+                              : `Session active · ~${driveSessionRemainingMin} min · auto-refresh`}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -4830,28 +5684,40 @@ export default function App() {
                                   ) : (
                                     <Cloud size={14} className={`${isCurrent ? 'text-blue-500' : 'text-gray-400'} shrink-0`} />
                                   )}
-                                  <span className="truncate">{file.name}</span>
+                                  <span className={`truncate ${!isFolder && isBlockedDriveFile(file.mimeType, file.name) ? 'opacity-60' : ''}`}>
+                                    {file.name}
+                                  </span>
                                 </span>
                                 <div className="flex items-center gap-2 shrink-0">
-                                  <span className="text-[9px] text-gray-400 font-sans">
-                                    {isFolder ? (lang === 'it' ? 'Cartella' : 'Folder') : new Date(file.modifiedTime).toLocaleDateString()}
-                                  </span>
-                                  {!isFolder && (
+                                  {!isFolder && isBlockedDriveFile(file.mimeType, file.name) ? (
+                                    <span
+                                      className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400"
+                                      title={lang === 'it' ? 'Formato binario o proprietario non apribile in LiViA' : 'Binary or proprietary format not supported in LiViA'}
+                                    >
+                                      {lang === 'it' ? 'Bloccato' : 'Blocked'}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[9px] text-gray-400 font-sans">
+                                      {isFolder ? (lang === 'it' ? 'Cartella' : 'Folder') : new Date(file.modifiedTime).toLocaleDateString()}
+                                    </span>
+                                  )}
+                                  {!isFolder && !isBlockedDriveFile(file.mimeType, file.name) && (
                                     <button
                                       onClick={async (e) => {
                                         e.stopPropagation();
-                                        if (!driveToken) return;
                                         setIsLoadingDrive(true);
                                         try {
-                                          const fileContent = await readFromDrive(driveToken, file.id, file.mimeType, file.name);
+                                          const fileContent = await runWithDriveAuth((tok) =>
+                                            readFromDrive(tok, file.id, file.mimeType, file.name, lang)
+                                          );
                                           const success = await copyToClipboard(fileContent);
                                           if (success) {
                                             showToast(lang === 'it' ? `Contenuto di "${file.name}" strappato!` : `Content of "${file.name}" torn!`, 'success');
                                           } else {
                                             showToast(lang === 'it' ? `Impossibile copiare "${file.name}".` : `Failed to copy "${file.name}".`, 'error');
                                           }
-                                        } catch (err) {
-                                          showToast(lang === 'it' ? 'Errore di download da Drive.' : 'Error downloading from Drive.', 'error');
+                                        } catch (err: any) {
+                                          showToast(err?.message || (lang === 'it' ? 'Errore di download da Drive.' : 'Error downloading from Drive.'), 'error');
                                         } finally {
                                           setIsLoadingDrive(false);
                                         }
@@ -4983,21 +5849,26 @@ export default function App() {
 
                       <div className="pt-2 border-t border-gray-100 dark:border-[#2D2D2D]">
                         <p className="font-bold text-gray-800 dark:text-zinc-200 mb-1">
-                          {lang === 'it' ? '2. Avvio da Terminale & File Manager ([apri]):' : '2. Terminal & File Manager ([apri]) Launch:'}
+                          {lang === 'it' ? '2. Avvio da Terminale, File Manager ([apri]) & Google Drive:' : '2. Terminal, File Manager ([apri]) & Google Drive Launch:'}
                         </p>
                         <pre className="p-2 rounded-lg bg-gray-900 text-emerald-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
 {lang === 'it'
-  ? `livia-open 'file da aprire.md'          # staccato\nlivia-open -f 'file da aprire.md'       # attende chiusura\nEDITOR="livia-open -f" crontab -e       # come $EDITOR`
-  : `livia-open 'file to open.md'            # detached\nlivia-open -f 'file to open.md'         # wait until closed\nEDITOR="livia-open -f" crontab -e       # as $EDITOR`}
+  ? `livia-open 'file da aprire.md'          # locale staccato\nlivia-open -f 'file da aprire.md'       # attende chiusura\nlivia-open {id}                         # Google Drive (auto ID/URL)\nlivia-open -d {id}                      # Google Drive (file manager [x])\nEDITOR="livia-open -f" crontab -e       # come $EDITOR`
+  : `livia-open 'file to open.md'            # local detached\nlivia-open -f 'file to open.md'         # wait until closed\nlivia-open {id}                         # Google Drive (auto ID/URL)\nlivia-open -d {id}                      # Google Drive (file manager [x])\nEDITOR="livia-open -f" crontab -e       # as $EDITOR`}
                         </pre>
                         <pre className="mt-1.5 p-2 rounded-lg bg-gray-900 text-teal-300 font-mono text-[10px] overflow-x-auto leading-relaxed">
-{`[apri]\nmd   = livia-open {}\ntxt  = livia-open {}\ntex  = livia-open {}\ndocx = livia-open {}`}
+{`[apri]\nmd   = livia-open {}\ntxt  = livia-open {}\ntex  = livia-open {}\ndocx = livia-open {}\n\n[apri-drive]\nmd txt tex py json c html = livia-open -d {id}`}
                         </pre>
                         <ul className="space-y-1 list-disc pl-4 mt-1.5 leading-snug">
                           <li>
                             {lang === 'it'
                               ? 'Di default libera subito il terminale; con -f (alias --foreground / --wait) avvia un profilo Chrome temporaneo isolato con Bridge auto-collegato e resta in attesa finché tutte le finestre aperte non vengono chiuse (:q, :q!, :wq, Alt+F4). Premendo Ctrl+C il terminale si libera subito lasciando LiViA aperta (pulizia /tmp automatica alla chiusura).'
                               : 'Detaches by default; with -f (aliases --foreground / --wait) launches an isolated temporary Chrome profile with auto-connected Bridge and waits until all opened windows close (:q, :q!, :wq, Alt+F4). Pressing Ctrl+C releases the terminal immediately while keeping LiViA open (auto-cleans /tmp on exit).'}
+                          </li>
+                          <li>
+                            {lang === 'it'
+                              ? 'Google Drive da CLI / valed: livia-open -d {id} (o livia-open {id}). Apre file di testo/codice e Google Docs (come Markdown), bloccando .docx, Fogli, Presentazioni e cartelle. Prima di :w / :wq verifica conflitti remoti e permessi di scrittura (modale Conflitto, :w! forza, :e! ricarica, badge Sola lettura).'
+                              : 'Google Drive from CLI / valed: livia-open -d {id} (or livia-open {id}). Opens text/code files and Google Docs (as Markdown), blocking .docx, Sheets, Slides, and folders. Before :w / :wq checks remote conflicts and write permissions (Conflict modal, :w! forces, :e! reloads, Read-only badge).'}
                           </li>
                           <li>
                             {lang === 'it'
@@ -5516,22 +6387,23 @@ export default function App() {
                           </span>
                         </div>
                       </div>
-                      {!isFolder && (
+                      {!isFolder && !isBlockedDriveFile(file.mimeType, file.name) && (
                         <button
                           onClick={async (e) => {
                             e.stopPropagation();
-                            if (!driveToken) return;
                             setIsLoadingDrive(true);
                             try {
-                              const fileContent = await readFromDrive(driveToken, file.id, file.mimeType, file.name);
+                              const fileContent = await runWithDriveAuth((tok) =>
+                                readFromDrive(tok, file.id, file.mimeType, file.name, lang)
+                              );
                               const success = await copyToClipboard(fileContent);
                               if (success) {
                                 showToast(lang === 'it' ? `Contenuto di "${file.name}" strappato!` : `Content of "${file.name}" torn!`, 'success');
                               } else {
                                 showToast(lang === 'it' ? `Impossibile copiare "${file.name}".` : `Failed to copy "${file.name}".`, 'error');
                               }
-                            } catch (err) {
-                              showToast(lang === 'it' ? 'Errore di download da Drive.' : 'Error downloading from Drive.', 'error');
+                            } catch (err: any) {
+                              showToast(err?.message || (lang === 'it' ? 'Errore di download da Drive.' : 'Error downloading from Drive.'), 'error');
                             } finally {
                               setIsLoadingDrive(false);
                             }
@@ -5601,15 +6473,17 @@ export default function App() {
                       if (success) showToast(lang === 'it' ? `Contenuto di "${action.name}" strappato!` : `Content of "${action.name}" torn!`, 'success');
                       else showToast(lang === 'it' ? 'Errore durante la copia.' : 'Error copying.', 'error');
                     } else if (action.source === 'drive' && action.driveFile) {
-                      if (!driveToken) return;
+                      const targetDriveFile = action.driveFile;
                       setIsLoadingDrive(true);
                       try {
-                        const fileContent = await readFromDrive(driveToken, action.driveFile.id, action.driveFile.mimeType, action.name);
+                        const fileContent = await runWithDriveAuth((tok) =>
+                          readFromDrive(tok, targetDriveFile.id, targetDriveFile.mimeType, action.name, lang)
+                        );
                         const success = await copyToClipboard(fileContent);
                         if (success) showToast(lang === 'it' ? `Contenuto di "${action.name}" strappato!` : `Content of "${action.name}" torn!`, 'success');
                         else showToast(lang === 'it' ? 'Errore durante la copia.' : 'Error copying.', 'error');
-                      } catch (err) {
-                        showToast(lang === 'it' ? 'Errore di download da Drive.' : 'Error downloading from Drive.', 'error');
+                      } catch (err: any) {
+                        showToast(err?.message || (lang === 'it' ? 'Errore di download da Drive.' : 'Error downloading from Drive.'), 'error');
                       } finally {
                         setIsLoadingDrive(false);
                       }
@@ -5734,10 +6608,190 @@ export default function App() {
           activePosixPath={activePosixPath}
           activeDriveFileId={activeDriveFileId}
           driveUser={driveUser}
+          driveSessionRemainingMin={driveSessionRemainingMin}
           onDriveSignIn={handleDriveSignIn}
           currentFilename={filename}
           lang={lang}
           onExecutePosixAction={handleExecutePosixAction}
+        />
+
+        <DriveConflictModal
+          conflict={driveConflict}
+          lang={lang}
+          isBusy={isResolvingDriveConflict}
+          onCancel={() => {
+            if (!isResolvingDriveConflict) setDriveConflict(null);
+          }}
+          onReloadFromDrive={async () => {
+            if (!driveConflict) return;
+            const targetId = driveConflict.fileId;
+            setIsResolvingDriveConflict(true);
+            try {
+              const resolved = await runWithDriveAuth((tok) =>
+                resolveAndReadDriveReference(targetId, tok, {
+                  lang,
+                  allowRawId: true,
+                })
+              );
+              setVirtualFiles((prev) =>
+                prev.map((f) =>
+                  f.name.toLowerCase() === resolved.filename.toLowerCase()
+                    ? { ...f, content: resolved.content, format: resolved.format }
+                    : f
+                )
+              );
+              openBuffer({
+                filename: resolved.filename,
+                content: resolved.content,
+                format: resolved.format,
+                source: 'drive',
+                driveFileId: resolved.fileId,
+                posixPath: null,
+              });
+              setActiveDriveReadOnly(resolved.canEdit === false);
+              setDriveConflict(null);
+              showToast(
+                lang === 'it'
+                  ? `Ricaricata l'ultima versione di "${resolved.filename}" da Google Drive.`
+                  : `Reloaded latest version of "${resolved.filename}" from Google Drive.`,
+                'success'
+              );
+            } catch (err: any) {
+              showToast(
+                err?.message ||
+                  (lang === 'it'
+                    ? 'Errore durante il ricaricamento da Google Drive.'
+                    : 'Error reloading from Google Drive.'),
+                'error'
+              );
+            } finally {
+              setIsResolvingDriveConflict(false);
+            }
+          }}
+          onForceOverwrite={async () => {
+            if (!driveConflict) return;
+            const conflictSnap = driveConflict;
+            setIsResolvingDriveConflict(true);
+            try {
+              const saved = await runWithDriveAuth((tok) =>
+                saveToDrive(
+                  tok,
+                  conflictSnap.filename,
+                  conflictSnap.localContent,
+                  conflictSnap.fileId,
+                  conflictSnap.parentFolderId,
+                  conflictSnap.mimeType,
+                  { force: true, lang }
+                )
+              );
+              setActiveDriveFileId(saved.id);
+              setActiveDriveReadOnly(saved.canEdit === false);
+              setVirtualFiles((prev) =>
+                prev.map((f) =>
+                  f.name.toLowerCase() === saved.name.toLowerCase()
+                    ? { ...f, content: conflictSnap.localContent }
+                    : f
+                )
+              );
+              if (saved.name.toLowerCase() === filenameRef.current.toLowerCase()) {
+                setContent(conflictSnap.localContent);
+                lastSavedSnapshotRef.current = { filename: saved.name, content: conflictSnap.localContent };
+              }
+              if (isMobilePlatformRef.current) {
+                setMobileTabs((prev) => {
+                  const next = markMobileTabSaved(
+                    prev,
+                    activeMobileTabIdRef.current || saved.name,
+                    conflictSnap.localContent,
+                    { driveFileId: saved.id }
+                  );
+                  mobileTabsRef.current = next;
+                  return next;
+                });
+              }
+              setDriveConflict(null);
+              showToast(
+                lang === 'it'
+                  ? `File "${saved.name}" sovrascritto su Google Drive.`
+                  : `File "${saved.name}" overwritten on Google Drive.`,
+                'success'
+              );
+              if (conflictSnap.closeAfterSave) {
+                closeLiviaWindow({ afterWrite: true });
+              }
+            } catch (err: any) {
+              showToast(
+                err?.message ||
+                  (lang === 'it'
+                    ? 'Errore durante la sovrascrittura su Google Drive.'
+                    : 'Error overwriting on Google Drive.'),
+                'error'
+              );
+            } finally {
+              setIsResolvingDriveConflict(false);
+            }
+          }}
+          onSaveAsNewFile={async (newFilename) => {
+            if (!driveConflict) return;
+            const conflictSnap = driveConflict;
+            setIsResolvingDriveConflict(true);
+            try {
+              const targetParent =
+                conflictSnap.parentFolderId || (currentDriveFolderId === 'root' ? null : currentDriveFolderId);
+              const saved = await runWithDriveAuth((tok) =>
+                saveToDrive(
+                  tok,
+                  newFilename,
+                  conflictSnap.localContent,
+                  null,
+                  targetParent,
+                  null,
+                  { force: true, lang, skipConflictCheck: true }
+                )
+              );
+              const nextFormat = detectFormatFromDriveMeta(saved.name);
+              setVirtualFiles((prev) => {
+                const exists = prev.some((f) => f.name.toLowerCase() === saved.name.toLowerCase());
+                if (exists) {
+                  return prev.map((f) =>
+                    f.name.toLowerCase() === saved.name.toLowerCase()
+                      ? { ...f, content: conflictSnap.localContent, format: nextFormat }
+                      : f
+                  );
+                }
+                return [...prev, { name: saved.name, format: nextFormat, content: conflictSnap.localContent }];
+              });
+              openBuffer({
+                filename: saved.name,
+                content: conflictSnap.localContent,
+                format: nextFormat,
+                source: 'drive',
+                driveFileId: saved.id,
+                posixPath: null,
+              });
+              setActiveDriveReadOnly(saved.canEdit === false);
+              setDriveConflict(null);
+              showToast(
+                lang === 'it'
+                  ? `Nuova copia "${saved.name}" salvata su Google Drive (ID: ${saved.id}).`
+                  : `New copy "${saved.name}" saved to Google Drive (ID: ${saved.id}).`,
+                'success'
+              );
+              if (conflictSnap.closeAfterSave) {
+                closeLiviaWindow({ afterWrite: true });
+              }
+            } catch (err: any) {
+              showToast(
+                err?.message ||
+                  (lang === 'it'
+                    ? 'Errore nel salvataggio della nuova copia su Google Drive.'
+                    : 'Error saving new copy to Google Drive.'),
+                'error'
+              );
+            } finally {
+              setIsResolvingDriveConflict(false);
+            }
+          }}
         />
 </div>
   );

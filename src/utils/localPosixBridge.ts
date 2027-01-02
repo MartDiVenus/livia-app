@@ -902,14 +902,17 @@ export function generateLiviaOpenPythonScript(params: {
 
   return `#!/usr/bin/env python3
 """
-livia-open (v1.2) — Launcher Linux per aprire file da terminale o file manager ([apri] {}) in una nuova finestra LiViA.
-- Modalità di default (staccata): 'livia-open file.txt' apre la finestra sul profilo Chrome principale e libera subito il terminale.
+livia-open (v1.3) — Launcher Linux per aprire file locali o Google Drive da terminale o file manager ([apri] {} / [x] {id}) in una nuova finestra LiViA.
+- Modalità di default (staccata): 'livia-open file.txt' o 'livia-open <drive_id>' apre la finestra sul profilo Chrome principale e libera subito il terminale.
+- Modalità Google Drive: 'livia-open -d <id>' (alias: --drive) forza l'apertura su Google Drive tramite ?drive=<id>.
+  Senza -d, riconosce automaticamente URL drive.google.com / docs.google.com, prefissi gdrive:/drive:/gdoc: e ID Google Drive puri
+  (se esiste un file locale con lo stesso nome nella directory corrente, il file locale ha sempre la precedenza).
 - Modalità foreground (bloccante): 'livia-open -f file.txt' (alias: --foreground, --wait) avvia un profilo Chrome temporaneo
   isolato (/tmp/livia-fg-...), collega automaticamente il POSIX Bridge locale e attende la chiusura di tutte le finestre aperte.
   Ideale per script, 'EDITOR="livia-open -f"' e 'sudo livia-open -f /etc/fstab'.
   Premendo Ctrl+C il terminale si libera subito (codice 130) lasciando aperta LiViA; un reaper in background pulisce /tmp alla chiusura.
-- Codifica in sicurezza spazi, #, &, %, ? e caratteri speciali nell'URL (?file=...).
-- Verifica che livia-bridge.py sia in ascolto su 127.0.0.1:${port} (avviandolo come utente normale se necessario).
+- Codifica in sicurezza spazi, #, &, %, ? e caratteri speciali nell'URL (?file=... / ?drive=...).
+- Verifica che livia-bridge.py sia in ascolto su 127.0.0.1:${port} solo quando si aprono file locali (avviandolo come utente normale se necessario).
 - Modalità SUDO automatica in stile sudoedit (live-sync ad ogni :w):
   • Da terminale: 'sudo livia-open /etc/fstab', 'sudo livia-open -f /etc/fstab' oppure 'livia-open -f --sudo /etc/fstab'
   • Da file manager avviato con sudo: eredita automaticamente i privilegi root (euid=0 + SUDO_USER)
@@ -1519,9 +1522,94 @@ def prepare_sudo_staging(abs_target: str, user_pw) -> tuple[str, str]:
     return staging_path, abs_target
 
 
-def parse_cli_args(raw_args: list) -> tuple[bool, bool, bool, list]:
+DRIVE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,120}$")
+DRIVE_AUTO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{20,65}$")
+DRIVE_URL_PATH_PATTERNS = (
+    re.compile(r"/(?:file|document|spreadsheets|presentation|forms|drawings)/d/([A-Za-z0-9_-]{10,120})(?:[/?#]|$)"),
+    re.compile(r"/drive/(?:u/\\d+/)?folders/([A-Za-z0-9_-]{10,120})(?:[/?#]|$)"),
+    re.compile(r"/d/([A-Za-z0-9_-]{10,120})(?:[/?#]|$)"),
+)
+
+
+def _extract_drive_id_from_url(raw_url: str) -> str | None:
+    try:
+        parsed = urllib.parse.urlparse(raw_url)
+    except Exception:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host not in ("drive.google.com", "docs.google.com") and not (
+        host.endswith(".google.com") and ("drive" in host or "docs" in host)
+    ):
+        return None
+    for pat in DRIVE_URL_PATH_PATTERNS:
+        m = pat.search(parsed.path or "")
+        if m:
+            return m.group(1)
+    qs = urllib.parse.parse_qs(parsed.query or "")
+    for key in ("id", "drive", "gdrive"):
+        vals = qs.get(key)
+        if vals:
+            cand = vals[0].strip()
+            if DRIVE_ID_RE.fullmatch(cand):
+                return cand
+    return None
+
+
+def _looks_like_bare_drive_id(token: str) -> bool:
+    if not DRIVE_AUTO_ID_RE.fullmatch(token):
+        return False
+    has_digit = any(c.isdigit() for c in token)
+    has_upper = any(c.isupper() for c in token)
+    has_lower = any(c.islower() for c in token)
+    has_sep = ("-" in token) or ("_" in token)
+    if has_digit and (has_upper or has_lower):
+        return True
+    if has_upper and has_lower and (has_sep or len(token) >= 25):
+        return True
+    return False
+
+
+def extract_drive_file_id(raw_arg: str, force_drive: bool = False) -> str | None:
+    """Estrae l'ID file Google Drive da un argomento CLI (URL, gdrive:<id>, ID puro o forzato con -d/--drive)."""
+    cleaned = (raw_arg or "").strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+        cleaned = cleaned[1:-1].strip()
+    if not cleaned:
+        return None
+
+    low = cleaned.lower()
+    for prefix in ("gdrive:", "drive:", "gdoc:"):
+        if low.startswith(prefix):
+            rest = cleaned[len(prefix):].strip().lstrip("/")
+            if rest.lower().startswith(("http://", "https://")):
+                return _extract_drive_id_from_url(rest)
+            return rest if DRIVE_ID_RE.fullmatch(rest) else None
+
+    if low.startswith(("http://", "https://")):
+        return _extract_drive_id_from_url(cleaned)
+
+    if force_drive:
+        return cleaned if DRIVE_ID_RE.fullmatch(cleaned) else None
+
+    # Se l'argomento ha forma di percorso locale o esiste già su disco, il file locale ha sempre precedenza.
+    if (
+        cleaned.startswith(("/", "./", "../", "~", "file://"))
+        or "/" in cleaned
+        or "\\\\" in cleaned
+        or "." in cleaned
+        or os.path.lexists(cleaned)
+    ):
+        return None
+
+    if _looks_like_bare_drive_id(cleaned):
+        return cleaned
+    return None
+
+
+def parse_cli_args(raw_args: list) -> tuple[bool, bool, bool, bool, list]:
     foreground = False
     want_sudo = False
+    force_drive = False
     show_help = False
     file_args = []
     stop_flags = False
@@ -1537,33 +1625,41 @@ def parse_cli_args(raw_args: list) -> tuple[bool, bool, bool, list]:
             foreground = True
         elif a in ("-s", "--sudo"):
             want_sudo = True
+        elif a in ("-d", "--drive"):
+            force_drive = True
         elif a in ("-h", "--help"):
             show_help = True
-        elif a.startswith("-") and not a.startswith("--") and len(a) > 2 and set(a[1:]).issubset({"f", "s", "h"}):
+        elif a.startswith("-") and not a.startswith("--") and len(a) > 2 and set(a[1:]).issubset({"f", "s", "d", "h"}):
             if "f" in a[1:]:
                 foreground = True
             if "s" in a[1:]:
                 want_sudo = True
+            if "d" in a[1:]:
+                force_drive = True
             if "h" in a[1:]:
                 show_help = True
         elif a.strip():
             file_args.append(a)
 
-    return foreground, want_sudo, show_help, file_args
+    return foreground, want_sudo, force_drive, show_help, file_args
 
 
 def print_usage() -> None:
     sys.stdout.write(
-        "Uso: livia-open [opzioni] [--] [file ...]\\n"
+        "Uso: livia-open [opzioni] [--] [file | drive_id | drive_url ...]\\n"
         "\\n"
         "Opzioni:\\n"
+        "  -d, --drive               Forza l'apertura come file Google Drive (ID o URL)\\n"
         "  -f, --foreground, --wait  Attende la chiusura di tutte le finestre LiViA (profilo Chrome isolato)\\n"
-        "  -s, --sudo                Apre file protetti come root in modalità sudoedit live-sync\\n"
+        "  -s, --sudo                Apre file locali protetti come root in modalità sudoedit live-sync\\n"
         "  -h, --help                Mostra questo messaggio di aiuto\\n"
         "\\n"
         "Esempi:\\n"
-        "  livia-open appunti.md                  Apre staccato dal terminale\\n"
+        "  livia-open appunti.md                  Apre un file locale (staccato dal terminale)\\n"
         "  livia-open -f appunti.md               Attende la chiusura (:q / :wq / Alt+F4)\\n"
+        "  livia-open 1BxiMVs0XRA5nFMdKvBdBZjgm   Apre un file Google Drive (rilevamento automatico ID/URL)\\n"
+        "  livia-open -d {id}                     Consigliato nei file manager Google Drive (es. tasto [x])\\n"
+        "  livia-open -f -d {id}                  Apre file Google Drive in modalità foreground bloccante\\n"
         "  sudo livia-open -f /etc/fstab          Modifica privilegiata bloccante\\n"
         '  EDITOR="livia-open -f" crontab -e      Usa LiViA come editor di terminale\\n'
     )
@@ -1576,25 +1672,50 @@ def main() -> int:
     if len(sys.argv) >= 3 and sys.argv[1] == "--_reap-profile":
         return run_profile_reaper(sys.argv[2:])
 
-    foreground, want_sudo, show_help, file_args = parse_cli_args(list(sys.argv[1:]))
+    foreground, want_sudo, force_drive, show_help, file_args = parse_cli_args(list(sys.argv[1:]))
     if show_help:
         print_usage()
         return 0
 
+    if force_drive and not file_args:
+        sys.stderr.write("livia-open: specifica almeno un ID o URL Google Drive dopo -d/--drive.\\n")
+        return 1
+
+    # Classifica gli argomenti in Google Drive vs Locali prima di avviare bridge o sudo
+    classified_targets: list[tuple[str, str]] = []
+    invalid_count = 0
+    for raw_arg in file_args:
+        drive_id = extract_drive_file_id(raw_arg, force_drive=force_drive)
+        if drive_id:
+            classified_targets.append(("drive", drive_id))
+        elif force_drive:
+            sys.stderr.write(f"livia-open (-d): ID o URL Google Drive non valido: '{raw_arg}'\\n")
+            invalid_count += 1
+        else:
+            classified_targets.append(("local", raw_arg))
+
+    if file_args and not classified_targets:
+        return 1
+
+    has_local_targets = any(kind == "local" for kind, _ in classified_targets)
+
     # Se l'utente normale chiede esplicitamente --sudo, rilancia se stesso tramite sudo preservando l'ambiente grafico e -f
     if want_sudo and os.geteuid() != 0:
-        sudo_bin = shutil.which("sudo")
-        if not sudo_bin:
-            sys.stderr.write("livia-open: comando 'sudo' non trovato.\\n")
-            return 1
-        reexec_args = [sudo_bin, "-E", sys.executable, os.path.abspath(__file__)]
-        if foreground:
-            reexec_args.append("--foreground")
-        if file_args:
-            reexec_args.append("--")
-            reexec_args.extend(file_args)
-        os.execvp(sudo_bin, reexec_args)
-        return 0
+        if not has_local_targets and classified_targets:
+            sys.stderr.write("livia-open: i file Google Drive non richiedono sudo; apertura come utente normale.\\n")
+        else:
+            sudo_bin = shutil.which("sudo")
+            if not sudo_bin:
+                sys.stderr.write("livia-open: comando 'sudo' non trovato.\\n")
+                return 1
+            reexec_args = [sudo_bin, "-E", sys.executable, os.path.abspath(__file__)]
+            if foreground:
+                reexec_args.append("--foreground")
+            if file_args:
+                reexec_args.append("--")
+                reexec_args.extend(file_args)
+            os.execvp(sudo_bin, reexec_args)
+            return 0
 
     is_root = os.geteuid() == 0
     user_pw = resolve_desktop_user() if is_root else None
@@ -1611,13 +1732,15 @@ def main() -> int:
         return 1
 
     user_home = user_pw.pw_dir if user_pw else ""
-    creds = read_bridge_credentials(user_home)
-    ensure_bridge_running(user_pw, creds["port"])
-    hash_suffix = build_bridge_hash(creds) if foreground else ""
+    hash_suffix = ""
+    if not classified_targets or has_local_targets:
+        creds = read_bridge_credentials(user_home)
+        ensure_bridge_running(user_pw, creds["port"])
+        hash_suffix = build_bridge_hash(creds) if foreground else ""
 
     sessions = []
 
-    if not file_args:
+    if not classified_targets:
         nonce = f"{int(time.time() * 1000)}-{os.getpid()}"
         url = f"{LIVIA_ORIGIN}/?win={nonce}{hash_suffix}"
         profile_dir = create_temp_profile_dir(user_pw) if foreground else ""
@@ -1632,29 +1755,38 @@ def main() -> int:
             return wait_foreground_sessions(sessions, user_pw)
         return 0
 
-    for idx, raw_arg in enumerate(file_args):
-        abs_path = normalize_arg_path(raw_arg, user_home)
+    for idx, (kind, value) in enumerate(classified_targets):
         nonce = f"{int(time.time() * 1000)}-{os.getpid()}-{idx}"
         profile_dir = create_temp_profile_dir(user_pw) if foreground else ""
         sudo_staging_dir = ""
 
-        if is_root:
-            try:
-                staging_path, real_target = prepare_sudo_staging(abs_path, user_pw)
-                sudo_staging_dir = os.path.dirname(staging_path)
-            except Exception as exc:
-                if profile_dir:
-                    shutil.rmtree(profile_dir, ignore_errors=True)
-                sys.stderr.write(f"livia-open (sudo): impossibile preparare '{abs_path}': {exc}\\n")
-                continue
-            enc_staging = urllib.parse.quote(staging_path, safe="/")
-            enc_target = urllib.parse.quote(real_target, safe="/")
-            url = f"{LIVIA_ORIGIN}/?file={enc_staging}&sudoTarget={enc_target}&win={nonce}{hash_suffix}"
-            proc = launch_url(browser, url, user_pw, profile_dir)
+        if kind == "drive":
+            enc_id = urllib.parse.quote(value, safe="")
+            url = f"{LIVIA_ORIGIN}/?drive={enc_id}&win={nonce}"
+            if is_root:
+                sys.stderr.write("livia-open: apertura Google Drive come utente desktop normale (sudo ignorato).\\n")
+                proc = launch_url(browser, url, user_pw, profile_dir)
+            else:
+                proc = launch_url(browser, url, None, profile_dir)
         else:
-            encoded_path = urllib.parse.quote(abs_path, safe="/")
-            url = f"{LIVIA_ORIGIN}/?file={encoded_path}&win={nonce}{hash_suffix}"
-            proc = launch_url(browser, url, None, profile_dir)
+            abs_path = normalize_arg_path(value, user_home)
+            if is_root:
+                try:
+                    staging_path, real_target = prepare_sudo_staging(abs_path, user_pw)
+                    sudo_staging_dir = os.path.dirname(staging_path)
+                except Exception as exc:
+                    if profile_dir:
+                        shutil.rmtree(profile_dir, ignore_errors=True)
+                    sys.stderr.write(f"livia-open (sudo): impossibile preparare '{abs_path}': {exc}\\n")
+                    continue
+                enc_staging = urllib.parse.quote(staging_path, safe="/")
+                enc_target = urllib.parse.quote(real_target, safe="/")
+                url = f"{LIVIA_ORIGIN}/?file={enc_staging}&sudoTarget={enc_target}&win={nonce}{hash_suffix}"
+                proc = launch_url(browser, url, user_pw, profile_dir)
+            else:
+                encoded_path = urllib.parse.quote(abs_path, safe="/")
+                url = f"{LIVIA_ORIGIN}/?file={encoded_path}&win={nonce}{hash_suffix}"
+                proc = launch_url(browser, url, None, profile_dir)
 
         if foreground:
             sessions.append({
@@ -1667,7 +1799,7 @@ def main() -> int:
     if foreground and sessions:
         return wait_foreground_sessions(sessions, user_pw)
 
-    return 0
+    return 1 if invalid_count and not sessions and not classified_targets else 0
 
 
 if __name__ == "__main__":
@@ -1704,6 +1836,9 @@ export function generateFileManagerApriRules(): string {
     'py   = livia-open {}',
     'html = livia-open {}',
     'json = livia-open {}',
+    '',
+    '[apri-drive]',
+    'md txt tex py json c html = livia-open -d {id}',
   ].join('\n');
 }
 

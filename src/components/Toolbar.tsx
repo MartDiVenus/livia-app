@@ -85,6 +85,8 @@ interface ToolbarProps {
   onOpenPosixModal?: () => void;
   activePosixPath?: string | null;
   activeSudoTarget?: string | null;
+  activeDriveReadOnly?: boolean;
+  activeDriveUserEmail?: string | null;
   isOnline?: boolean;
   isMobilePlatform?: boolean;
   mobileTabs?: MobileOpenTab[];
@@ -134,6 +136,8 @@ export function Toolbar({
   onOpenPosixModal,
   activePosixPath,
   activeSudoTarget,
+  activeDriveReadOnly = false,
+  activeDriveUserEmail = null,
   isOnline = true,
   isMobilePlatform = false,
   mobileTabs = [],
@@ -275,6 +279,20 @@ export function Toolbar({
               </span>
             )}
 
+            {activeDriveReadOnly && (
+              <span
+                id="header-drive-readonly-badge"
+                className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/50 shrink-0"
+                title={
+                  lang === 'it'
+                    ? `Google Drive in sola lettura${activeDriveUserEmail ? ` (${activeDriveUserEmail})` : ''}: questo account non può modificare il file. Usa :w nuovo_nome.ext per salvare una copia.`
+                    : `Google Drive read-only${activeDriveUserEmail ? ` (${activeDriveUserEmail})` : ''}: this account cannot edit the file. Use :w new_name.ext to save a copy.`
+                }
+              >
+                <span>{lang === 'it' ? 'Drive · RO' : 'Drive · RO'}</span>
+              </span>
+            )}
+
             {!isOnline && (
               <span
                 id="header-offline-badge"
@@ -383,6 +401,20 @@ export function Toolbar({
               >
                 <span>SUDO</span>
                 <span className="hidden sm:inline opacity-85 truncate">{activeSudoTarget}</span>
+              </span>
+            )}
+
+            {activeDriveReadOnly && (
+              <span
+                id="header-drive-readonly-badge"
+                className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/50 shrink-0"
+                title={
+                  lang === 'it'
+                    ? `Google Drive in sola lettura${activeDriveUserEmail ? ` (${activeDriveUserEmail})` : ''}: questo account non può modificare il file. Usa :w nuovo_nome.ext per salvare una copia.`
+                    : `Google Drive read-only${activeDriveUserEmail ? ` (${activeDriveUserEmail})` : ''}: this account cannot edit the file. Use :w new_name.ext to save a copy.`
+                }
+              >
+                <span>{lang === 'it' ? 'Drive · Sola lettura' : 'Drive · Read-only'}</span>
               </span>
             )}
 

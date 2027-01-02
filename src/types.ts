@@ -242,12 +242,17 @@ cp scripts/livia-open.py ~/.local/bin/livia-open
 chmod 700 ~/.local/bin/livia-open
 \`\`\`
 
-### 8.3 Terminal Launch (Detached vs Foreground \`-f\`) & Full Filesystem
+### 8.3 Terminal Launch (Local Files, Google Drive & Foreground \`-f\`)
 
 \`\`\`bash
 # Detached (default): opens on your main Chrome PWA profile and frees the terminal immediately
 livia-open 'file to open.md'
 livia-open /mnt/disk/notes.txt ../report.tex
+
+# Google Drive directly from CLI (auto-detects bare ID, gdrive:<id>, or Drive/Docs URL)
+livia-open 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms
+livia-open -d 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms     # explicit -d / --drive flag
+livia-open -f -d 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms  # blocking foreground mode
 
 # Foreground / blocking (-f, --foreground, --wait): waits until all opened windows close
 livia-open -f 'file to open.md'
@@ -255,8 +260,13 @@ livia-open --wait a.md b.md
 EDITOR="livia-open -f" crontab -e
 \`\`\`
 
-- Opens files anywhere on the filesystem (e.g. \`/mnt\`, \`/media\`) where your Linux user has permission.
+- Opens local files anywhere on the filesystem (e.g. \`/mnt\`, \`/media\`) where your Linux user has permission.
 - Resolves relative paths (\`.\`, \`..\`, \`~\`), spaces, accents, and special characters (\`#\`, \`&\`, \`%\`, \`?\`).
+- **Google Drive from CLI (\`-d\` / \`--drive\` or automatic detection)**:
+  - Works with bare Drive IDs (\`livia-open {id}\`), explicit \`-d {id}\` / \`--drive {id}\`, \`gdrive:{id}\`, and \`drive.google.com\` / \`docs.google.com\` URLs. If a local file with the same name exists in the current directory, the local file always takes precedence unless \`-d\` is passed.
+  - Opens plain-text and source files (\`.md\`, \`.txt\`, \`.py\`, \`.tex\`, \`.json\`, \`.c\`, \`.html\`, etc.) and converts **Google Docs** to Markdown, while blocking **\`.docx\` (Word binary), Google Sheets, Google Slides, Folders, Forms, and Drawings** with a clear message so binary documents are never corrupted.
+  - **Conflict & Read-Only Guard**: Before every \`:w\` / \`:wq\` / Save on Google Drive, LiViA checks remote Drive metadata (\`modifiedTime\` / \`headRevisionId\`) and write permissions (\`canEdit\`). If the file was modified elsewhere (e.g. from \`valed\` or another PC), \`:w\` and \`:wq\` stop safely and open the **Conflict Modal** (**Reload from Drive**, **Save with new name**, or **Overwrite**). Use \`:w!\` / \`:wq!\` to force overwrite, or \`:e!\` to reload the latest remote version. Read-only Drive files display a **Drive · Read-only** badge in the top bar.
+  - Reuses the active Chrome PWA Google Drive session automatically (0-click open), tries silent token renewal if expired, and shows a 1-click **Sign in & open** banner when re-authentication is needed.
 - **Foreground mode (\`-f\` / \`--foreground\` / \`--wait\`)**:
   - Launches an isolated temporary Chrome profile (\`/tmp/livia-fg-...\`) per file so the terminal reliably stays blocked even when other Chrome windows are already open, and automatically connects the local POSIX Bridge (no manual setup needed).
   - Waits until **all** opened windows are closed (\`:q\`, \`:q!\`, \`:wq\`, \`Alt+F4\`, or \`X\`), then cleans up temporary profiles and exits \`0\`.
@@ -292,9 +302,9 @@ sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
 - Every \`:w\` is live-synced immediately to the original root file preserving owner, group, and permissions (even on \`/mnt\` drives); in \`-f\` mode, \`livia-open\` waits for the final root sync before exiting.
 - Temporary staging files in \`/tmp\` are automatically removed when closing the window or switching files.
 
-### 8.5 File Manager Integration ([apri] & {})
+### 8.5 File Manager Integration (Local \`[apri]\` & Google Drive \`[x]\`)
 
-Add these mappings to file managers that bind extensions using \`{}\` as the selected file placeholder:
+Add these mappings to local file managers that bind extensions using \`{}\` as the selected file placeholder:
 
 \`\`\`ini
 [apri]
@@ -304,7 +314,16 @@ tex  = livia-open {}
 docx = livia-open {}
 \`\`\`
 
-Direct URL launch (\`?file=/abs/path\`) with POSIX Bridge active and native OS PWA File Handling (**Open with → LiViA**) are also supported.
+For **Google Drive file managers** (e.g. \`valed\` / ValeFS pressing \`[x]\` after \`:apri\` — use \`{id}\`, since bare \`{}\` passes the URL):
+
+\`\`\`ini
+[apri-drive]
+md txt tex py json c html = livia-open -d {id}
+\`\`\`
+
+*(CLI also accepts \`livia-open {id}\` via automatic Drive ID/URL detection; omit \`docx\` on Drive because \`.docx\` is blocked to prevent binary corruption.)*
+
+Direct URL launches (\`?file=/abs/path\` with POSIX Bridge and \`?drive=<id>\` for Google Drive) and native OS PWA File Handling (**Open with → LiViA**) are also supported.
 
 ### 8.6 Security: 256-bit Token & Regenerate Token
 
@@ -758,12 +777,17 @@ cp scripts/livia-open.py ~/.local/bin/livia-open
 chmod 700 ~/.local/bin/livia-open
 \`\`\`
 
-### 8.3 Avvio da Terminale (Staccato vs Foreground \`-f\`) & Intero Filesystem
+### 8.3 Avvio da Terminale (File Locali, Google Drive & Foreground \`-f\`)
 
 \`\`\`bash
 # Staccato (default): apre sul profilo Chrome PWA principale e libera subito il terminale
 livia-open 'file da aprire.md'
 livia-open /mnt/disco/appunti.txt ../relazione.tex
+
+# Google Drive da terminale (rileva automaticamente ID puro, gdrive:<id> o URL Drive/Docs)
+livia-open 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms
+livia-open -d 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms     # flag esplicito -d / --drive
+livia-open -f -d 1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms  # modalità foreground bloccante
 
 # Foreground / bloccante (-f, --foreground, --wait): attende la chiusura di tutte le finestre
 livia-open -f 'file da aprire.md'
@@ -771,8 +795,13 @@ livia-open --wait a.md b.md
 EDITOR="livia-open -f" crontab -e
 \`\`\`
 
-- Apre file ovunque nel filesystem (es. \`/mnt\`, \`/media\`) purché il tuo utente Linux abbia i permessi di lettura/scrittura.
+- Apre file locali ovunque nel filesystem (es. \`/mnt\`, \`/media\`) purché il tuo utente Linux abbia i permessi di lettura/scrittura.
 - Risolve automaticamente percorsi relativi (\`.\`, \`..\`, \`~\`), spazi, accenti e caratteri speciali (\`#\`, \`&\`, \`%\`, \`?\`).
+- **Google Drive da CLI (\`-d\` / \`--drive\` o rilevamento automatico)**:
+  - Accetta ID Drive puri (\`livia-open {id}\`), flag esplicito \`-d {id}\` / \`--drive {id}\`, \`gdrive:{id}\` e URL \`drive.google.com\` / \`docs.google.com\`. Se nella directory corrente esiste un file locale con lo stesso nome, il file locale ha sempre precedenza salvo usare \`-d\`.
+  - Apre file di testo e codice (\`.md\`, \`.txt\`, \`.py\`, \`.tex\`, \`.json\`, \`.c\`, \`.html\`, ecc.) e converte **Google Docs** in Markdown, bloccando invece **\`.docx\` (binario Word), Fogli Google, Presentazioni, Cartelle, Moduli e Disegni** con un messaggio chiaro per evitare di rovinare documenti binari.
+  - **Controllo Conflitti & Sola Lettura**: Prima di ogni \`:w\` / \`:wq\` / Salva su Google Drive, LiViA verifica i metadati remoti (\`modifiedTime\` / \`headRevisionId\`) e i permessi di scrittura (\`canEdit\`). Se il file è stato modificato altrove (es. da \`valed\` o da un altro PC), \`:w\` e \`:wq\` si fermano senza chiudere LiViA e aprono la finestra **Conflitto** (**Ricarica da Drive**, **Salva con nuovo nome**, **Sovrascrivi**). Usa \`:w!\` / \`:wq!\` per forzare la sovrascrittura oppure \`:e!\` per ricaricare da Drive. I file in sola lettura mostrano il badge **Drive · Sola lettura** in barra.
+  - Riutilizza automaticamente la sessione Google Drive del profilo Chrome PWA (apertura a 0 clic), tenta il rinnovo silenzioso se il token è scaduto e, se necessario, mostra un banner 1-clic **Accedi e apri** per aprire subito il file.
 - **Modalità foreground (\`-f\` / \`--foreground\` / \`--wait\`)**:
   - Avvia un profilo Chrome temporaneo isolato (\`/tmp/livia-fg-...\`) per ogni file così il terminale resta davvero in attesa anche con altre finestre Chrome già aperte, e collega in automatico il POSIX Bridge locale senza configurazioni manuali.
   - Attende la chiusura di **tutte** le finestre aperte (\`:q\`, \`:q!\`, \`:wq\`, \`Alt+F4\` o \`X\`), rimuove i profili temporanei ed esce con codice \`0\`.
@@ -808,9 +837,9 @@ sudo ln -sf "$HOME/.local/bin/livia-open" /usr/local/bin/livia-open
 - Ogni \`:w\` in LiViA viene sincronizzato subito sul file originale come \`root\` preservando proprietario, gruppo e permessi (anche su dischi \`/mnt\`); con \`-f\`, \`livia-open\` attende la sincronizzazione finale su disco prima di restituire il prompt.
 - Chiudendo la finestra o cambiando file, la cartella temporanea in \`/tmp\` viene rimossa automaticamente.
 
-### 8.5 Integrazione File Manager ([apri] & {})
+### 8.5 Integrazione File Manager (Locale \`[apri]\` & Google Drive \`[x]\`)
 
-Nei file manager che associano estensioni a comandi shell usando \`{}\` come segnaposto del file selezionato:
+Nei file manager locali che associano estensioni a comandi shell usando \`{}\` come segnaposto del file selezionato:
 
 \`\`\`ini
 [apri]
@@ -820,7 +849,16 @@ tex  = livia-open {}
 docx = livia-open {}
 \`\`\`
 
-Supporta anche apertura diretta via URL (\`?file=/percorso\`) con POSIX Bridge attivo e associazione PWA nativa (**Apri con → LiViA**).
+Nei **file manager per Google Drive** (es. \`valed\` / ValeFS con \`:apri\` e tasto \`[x]\` — usa proprio \`{id}\`, perché con \`{}\` ValeFS passa l'URL):
+
+\`\`\`ini
+[apri-drive]
+md txt tex py json c html = livia-open -d {id}
+\`\`\`
+
+*(Da terminale funziona anche \`livia-open {id}\` con rilevamento automatico; escludi \`docx\` su Drive perché i file \`.docx\` sono bloccati per evitare corruzione binaria.)*
+
+Supporta anche apertura diretta via URL (\`?file=/percorso\` con POSIX Bridge e \`?drive=<id>\` per Google Drive) e associazione PWA nativa (**Apri con → LiViA**).
 
 ### 8.6 Sicurezza: Token 256-bit & Pulsante "Rigenera token"
 

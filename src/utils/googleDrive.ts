@@ -8,9 +8,201 @@ export interface User {
 }
 
 let cachedAccessToken: string | null = null;
+let cachedTokenExpiresAt: number | null = null;
 let gTokenClient: any = null;
+let silentRefreshInFlight: Promise<{ user: User; accessToken: string } | null> | null = null;
+let lastSilentFailureAt = 0;
 
 const GOOGLE_CLIENT_ID = firebaseConfig.oAuthClientId || '769681664076-3ebt1mbs441st94b83m3r3b9ms3d3aie.apps.googleusercontent.com';
+const DRIVE_SCOPES =
+  'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email';
+const DRIVE_TOKEN_CACHE_KEY = 'livia_drive_token_cache_v1';
+const DRIVE_LAST_EMAIL_KEY = 'livia_drive_last_email';
+const DRIVE_LOGOUT_EVENT_KEY = 'livia_drive_logout_ts_v1';
+const TOKEN_EXPIRY_SAFETY_MARGIN_MS = 60_000; // 60s before Google's real token expiry
+const PROACTIVE_REFRESH_LEAD_MS = 4 * 60_000; // Proactively refresh ~4 min before expiry
+const SILENT_FAILURE_COOLDOWN_MS = 45_000;
+
+interface StoredDriveTokenCache {
+  token: string;
+  expiresAt: number;
+  email?: string | null;
+  displayName?: string | null;
+}
+
+export interface DriveTokenMeta {
+  token: string;
+  expiresAt: number;
+  remainingMinutes: number;
+  email: string | null;
+  displayName: string | null;
+}
+
+function readValidCachedDriveToken(): StoredDriveTokenCache | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(DRIVE_TOKEN_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredDriveTokenCache;
+    if (!parsed?.token || typeof parsed.expiresAt !== 'number' || !Number.isFinite(parsed.expiresAt)) {
+      localStorage.removeItem(DRIVE_TOKEN_CACHE_KEY);
+      return null;
+    }
+    if (Date.now() >= parsed.expiresAt - TOKEN_EXPIRY_SAFETY_MARGIN_MS) {
+      localStorage.removeItem(DRIVE_TOKEN_CACHE_KEY);
+      try {
+        if (sessionStorage.getItem('livia_drive_access_token') === parsed.token) {
+          sessionStorage.removeItem('livia_drive_access_token');
+        }
+      } catch {}
+      if (cachedAccessToken === parsed.token) {
+        cachedAccessToken = null;
+        cachedTokenExpiresAt = null;
+      }
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function getDriveTokenMeta(): DriveTokenMeta | null {
+  const shared = readValidCachedDriveToken();
+  if (shared) {
+    cachedAccessToken = shared.token;
+    cachedTokenExpiresAt = shared.expiresAt;
+    return {
+      token: shared.token,
+      expiresAt: shared.expiresAt,
+      remainingMinutes: Math.max(0, Math.round((shared.expiresAt - Date.now()) / 60_000)),
+      email: shared.email ?? null,
+      displayName: shared.displayName ?? null,
+    };
+  }
+  if (
+    cachedAccessToken &&
+    cachedTokenExpiresAt &&
+    Date.now() < cachedTokenExpiresAt - TOKEN_EXPIRY_SAFETY_MARGIN_MS
+  ) {
+    return {
+      token: cachedAccessToken,
+      expiresAt: cachedTokenExpiresAt,
+      remainingMinutes: Math.max(0, Math.round((cachedTokenExpiresAt - Date.now()) / 60_000)),
+      email: null,
+      displayName: null,
+    };
+  }
+  return null;
+}
+
+export function persistDriveToken(token: string, expiresInSec?: number, user?: User | null): void {
+  const existing = readValidCachedDriveToken();
+  let computedExpiresAt: number;
+  if (typeof expiresInSec === 'number' && Number.isFinite(expiresInSec) && expiresInSec > 60) {
+    // Fresh token from Google OAuth: honor Google's exact expires_in (capped at 3600s)
+    computedExpiresAt = Date.now() + Math.min(expiresInSec, 3600) * 1000;
+  } else if (existing && existing.token === token && existing.expiresAt > Date.now()) {
+    // Re-hydrating or updating user profile for the SAME token: NEVER artificially extend expiresAt!
+    computedExpiresAt = existing.expiresAt;
+  } else if (cachedAccessToken === token && cachedTokenExpiresAt && cachedTokenExpiresAt > Date.now()) {
+    computedExpiresAt = cachedTokenExpiresAt;
+  } else {
+    computedExpiresAt = Date.now() + 55 * 60 * 1000;
+  }
+
+  cachedAccessToken = token;
+  cachedTokenExpiresAt = computedExpiresAt;
+
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem('livia_drive_access_token', token);
+  } catch {}
+  try {
+    const payload: StoredDriveTokenCache = {
+      token,
+      expiresAt: computedExpiresAt,
+      email: user?.email ?? existing?.email ?? null,
+      displayName: user?.displayName ?? existing?.displayName ?? null,
+    };
+    localStorage.setItem(DRIVE_TOKEN_CACHE_KEY, JSON.stringify(payload));
+    if (payload.email) {
+      localStorage.setItem(DRIVE_LAST_EMAIL_KEY, payload.email);
+    }
+  } catch {}
+}
+
+export function invalidateStoredDriveToken(clearEmailHint = false, broadcastLogout = false): void {
+  cachedAccessToken = null;
+  cachedTokenExpiresAt = null;
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem('livia_drive_access_token');
+  } catch {}
+  try {
+    localStorage.removeItem(DRIVE_TOKEN_CACHE_KEY);
+    if (clearEmailHint) {
+      localStorage.removeItem(DRIVE_LAST_EMAIL_KEY);
+    }
+    if (broadcastLogout) {
+      localStorage.setItem(DRIVE_LOGOUT_EVENT_KEY, String(Date.now()));
+    }
+  } catch {}
+}
+
+export function hasSavedDriveAccountHint(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return Boolean(localStorage.getItem(DRIVE_LAST_EMAIL_KEY));
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeDriveSessionSync(
+  onTokenUpdated: (user: User, token: string, expiresAt: number) => void,
+  onSignedOut: () => void
+): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === DRIVE_LOGOUT_EVENT_KEY) {
+      cachedAccessToken = null;
+      cachedTokenExpiresAt = null;
+      try {
+        sessionStorage.removeItem('livia_drive_access_token');
+      } catch {}
+      onSignedOut();
+      return;
+    }
+    if (event.key === DRIVE_TOKEN_CACHE_KEY) {
+      const fresh = readValidCachedDriveToken();
+      if (!fresh) {
+        cachedAccessToken = null;
+        cachedTokenExpiresAt = null;
+        try {
+          sessionStorage.removeItem('livia_drive_access_token');
+        } catch {}
+        onSignedOut();
+        return;
+      }
+      cachedAccessToken = fresh.token;
+      cachedTokenExpiresAt = fresh.expiresAt;
+      try {
+        sessionStorage.setItem('livia_drive_access_token', fresh.token);
+      } catch {}
+      onTokenUpdated(
+        {
+          displayName: fresh.displayName || 'Utente Google',
+          email: fresh.email || null,
+        },
+        fresh.token,
+        fresh.expiresAt
+      );
+    }
+  };
+  window.addEventListener('storage', handleStorage);
+  return () => window.removeEventListener('storage', handleStorage);
+}
 
 function loadGsiScript(): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -20,8 +212,21 @@ function loadGsiScript(): Promise<void> {
     }
     if ((window as any).google?.accounts?.oauth2) return resolve();
 
-    const existing = document.getElementById('gsi-client-script');
-    if (existing) return resolve();
+    const existing = document.getElementById('gsi-client-script') as HTMLScriptElement | null;
+    if (existing) {
+      let attempts = 0;
+      const poll = window.setInterval(() => {
+        attempts += 1;
+        if ((window as any).google?.accounts?.oauth2) {
+          window.clearInterval(poll);
+          resolve();
+        } else if (attempts >= 35) {
+          window.clearInterval(poll);
+          reject(new Error("Impossibile caricare il modulo Google Identity Services."));
+        }
+      }, 100);
+      return;
+    }
 
     const script = document.createElement('script');
     script.id = 'gsi-client-script';
@@ -41,58 +246,354 @@ function getUserInfo(token: string): Promise<User> {
   return fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
     headers: { Authorization: `Bearer ${token}` }
   })
-  .then(res => res.json())
+  .then(async (res) => {
+    if (res.status === 401) {
+      invalidateStoredDriveToken(false, false);
+      throw new Error('UNAUTHORIZED_TOKEN');
+    }
+    return res.json();
+  })
   .then(data => ({
     displayName: data.name || data.given_name || 'Utente Google',
     email: data.email || null
-  }))
-  .catch(() => ({ displayName: 'Utente Google', email: null }));
+  }));
 }
 
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
+  let disposed = false;
+  let refreshTimer: number | null = null;
+
+  const clearRefreshTimer = () => {
+    if (refreshTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+  };
+
+  const scheduleProactiveRefresh = () => {
+    clearRefreshTimer();
+    if (disposed || typeof window === 'undefined') return;
+    const meta = getDriveTokenMeta();
+    if (!meta) return;
+    const delayMs = Math.max(15_000, meta.expiresAt - Date.now() - PROACTIVE_REFRESH_LEAD_MS);
+    refreshTimer = window.setTimeout(async () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        // Defer silent renewal until user focuses/returns to the tab
+        return;
+      }
+      const refreshed = await trySilentDriveSignIn(4500, { forceAttempt: false, forceRefresh: true });
+      if (!disposed && refreshed?.accessToken) {
+        if (onAuthSuccess) onAuthSuccess(refreshed.user, refreshed.accessToken);
+        scheduleProactiveRefresh();
+      }
+    }, delayMs);
+  };
+
+  const handleVisibilityOrFocus = () => {
+    if (disposed || typeof navigator === 'undefined' || !navigator.onLine) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    const meta = getDriveTokenMeta();
+    if (meta) {
+      const remainingMs = meta.expiresAt - Date.now();
+      if (remainingMs <= PROACTIVE_REFRESH_LEAD_MS + 60_000) {
+        void trySilentDriveSignIn(4500, { forceAttempt: false, forceRefresh: true }).then((refreshed) => {
+          if (!disposed && refreshed?.accessToken) {
+            if (onAuthSuccess) onAuthSuccess(refreshed.user, refreshed.accessToken);
+            scheduleProactiveRefresh();
+          }
+        });
+      } else if (refreshTimer === null) {
+        scheduleProactiveRefresh();
+      }
+    } else if (hasSavedDriveAccountHint()) {
+      void trySilentDriveSignIn(4500, { forceAttempt: false }).then((refreshed) => {
+        if (!disposed && refreshed?.accessToken) {
+          if (onAuthSuccess) onAuthSuccess(refreshed.user, refreshed.accessToken);
+          scheduleProactiveRefresh();
+        }
+      });
+    }
+  };
+
+  // Subscribe to cross-window login / refresh / logout events immediately
+  const unsubSync = subscribeDriveSessionSync(
+    (user, token) => {
+      if (disposed) return;
+      if (onAuthSuccess) onAuthSuccess(user, token);
+      scheduleProactiveRefresh();
+    },
+    () => {
+      if (disposed) return;
+      clearRefreshTimer();
+      if (onAuthFailure) onAuthFailure();
+    }
+  );
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+  }
+
+  const cleanup = () => {
+    disposed = true;
+    clearRefreshTimer();
+    unsubSync();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    }
+  };
+
   // Never issue network OAuth profile requests while offline
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     if (onAuthFailure) onAuthFailure();
-    return () => {};
+    return cleanup;
   }
 
-  // Try to restore from sessionStorage
-  if (typeof window !== 'undefined') {
-    const savedToken = sessionStorage.getItem('livia_drive_access_token');
-    if (savedToken) {
-      cachedAccessToken = savedToken;
-      getUserInfo(savedToken).then(user => {
-        if (onAuthSuccess) onAuthSuccess(user, savedToken);
-      }).catch(() => {
-        if (onAuthFailure) onAuthFailure();
-      });
-      return () => {}; // No-op unsubscribe
-    }
-  }
-
-  // Parse URL hash for OAuth tokens if using redirect flow fallback
+  // 1. Parse URL hash for OAuth tokens if returning from mobile redirect flow
   if (typeof window !== 'undefined') {
     const hash = window.location.hash;
     if (hash && hash.includes('access_token=')) {
       const params = new URLSearchParams(hash.substring(1));
       const token = params.get('access_token');
+      const expiresIn = Number(params.get('expires_in') || 0);
       if (token) {
-        cachedAccessToken = token;
-        sessionStorage.setItem('livia_drive_access_token', token);
-        window.history.replaceState(null, '', window.location.pathname);
-        getUserInfo(token).then(user => {
-          if (onAuthSuccess) onAuthSuccess(user, token);
-        });
-        return () => {};
+        persistDriveToken(token, expiresIn || undefined);
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        getUserInfo(token)
+          .then((user) => {
+            if (disposed) return;
+            persistDriveToken(token, undefined, user);
+            if (onAuthSuccess) onAuthSuccess(user, token);
+            scheduleProactiveRefresh();
+          })
+          .catch(() => {
+            if (!disposed && onAuthFailure) onAuthFailure();
+          });
+        return cleanup;
       }
     }
   }
 
+  // 2. Restore from shared localStorage cache (validates real expiresAt; enables 0-click livia-open -d {id})
+  if (typeof window !== 'undefined') {
+    const sharedCache = readValidCachedDriveToken();
+    if (sharedCache?.token) {
+      cachedAccessToken = sharedCache.token;
+      cachedTokenExpiresAt = sharedCache.expiresAt;
+      try {
+        sessionStorage.setItem('livia_drive_access_token', sharedCache.token);
+      } catch {}
+
+      // Optimistically hydrate immediately if user info is already cached (0-delay UI + 0-click POSIX/ID)
+      if (sharedCache.displayName || sharedCache.email) {
+        if (onAuthSuccess) {
+          onAuthSuccess(
+            {
+              displayName: sharedCache.displayName || 'Utente Google',
+              email: sharedCache.email || null,
+            },
+            sharedCache.token
+          );
+        }
+        scheduleProactiveRefresh();
+      }
+
+      // Validate token asynchronously without artificially extending its real expiresAt
+      getUserInfo(sharedCache.token)
+        .then((user) => {
+          if (disposed) return;
+          persistDriveToken(sharedCache.token, undefined, user);
+          if (onAuthSuccess) onAuthSuccess(user, sharedCache.token);
+          scheduleProactiveRefresh();
+        })
+        .catch((err) => {
+          if (disposed) return;
+          if (err?.message === 'UNAUTHORIZED_TOKEN') {
+            // Token revoked/expired early: attempt silent refresh seamlessly before declaring signed-out
+            void trySilentDriveSignIn(4500, { forceAttempt: false }).then((refreshed) => {
+              if (disposed) return;
+              if (refreshed?.accessToken) {
+                if (onAuthSuccess) onAuthSuccess(refreshed.user, refreshed.accessToken);
+                scheduleProactiveRefresh();
+              } else if (onAuthFailure) {
+                onAuthFailure();
+              }
+            });
+            return;
+          }
+          if (!(sharedCache.displayName || sharedCache.email) && onAuthFailure) {
+            onAuthFailure();
+          }
+        });
+      return cleanup;
+    }
+
+    // 3. No valid cached token, but user was previously connected (did not click Sign Out): try silent renewal once
+    if (hasSavedDriveAccountHint()) {
+      void trySilentDriveSignIn(4500, { forceAttempt: false }).then((refreshed) => {
+        if (disposed) return;
+        if (refreshed?.accessToken) {
+          if (onAuthSuccess) onAuthSuccess(refreshed.user, refreshed.accessToken);
+          scheduleProactiveRefresh();
+        } else if (onAuthFailure) {
+          onAuthFailure();
+        }
+      });
+      return cleanup;
+    }
+  }
+
   if (onAuthFailure) onAuthFailure();
-  return () => {}; // return dummy unsubscribe function
+  return cleanup;
+};
+
+/**
+ * Attempts a non-interactive (silent) Google Drive OAuth token refresh.
+ * Deduplicated via single-flight promise so concurrent callers never spawn parallel GSI calls.
+ * Returns { user, accessToken } on success, or null cleanly if user interaction is required.
+ */
+export const trySilentDriveSignIn = async (
+  timeoutMs = 4500,
+  options?: { forceAttempt?: boolean; forceRefresh?: boolean }
+): Promise<{ user: User; accessToken: string } | null> => {
+  if (typeof window === 'undefined') return null;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+
+  // Fast path: already have a valid non-expired token in shared PWA cache
+  if (!options?.forceRefresh) {
+    const meta = getDriveTokenMeta();
+    if (meta && meta.expiresAt - Date.now() > TOKEN_EXPIRY_SAFETY_MARGIN_MS) {
+      if (meta.email || meta.displayName) {
+        return {
+          user: { displayName: meta.displayName || 'Utente Google', email: meta.email },
+          accessToken: meta.token,
+        };
+      }
+      try {
+        const user = await getUserInfo(meta.token);
+        persistDriveToken(meta.token, undefined, user);
+        return { user, accessToken: meta.token };
+      } catch {
+        invalidateStoredDriveToken(false, false);
+      }
+    }
+  }
+
+  // Single-flight deduplication across concurrent Drive operations
+  if (silentRefreshInFlight) {
+    return silentRefreshInFlight;
+  }
+
+  // Prevent hammering Google GSI on background focus/visibility events right after a failed attempt
+  if (!options?.forceAttempt && Date.now() - lastSilentFailureAt < SILENT_FAILURE_COOLDOWN_MS) {
+    return null;
+  }
+
+  let emailHint: string | undefined;
+  try {
+    emailHint = localStorage.getItem(DRIVE_LAST_EMAIL_KEY) || undefined;
+  } catch {}
+
+  const runSilent = async (): Promise<{ user: User; accessToken: string } | null> => {
+    try {
+      await loadGsiScript();
+    } catch {
+      lastSilentFailureAt = Date.now();
+      return null;
+    }
+
+    const google = (window as any).google;
+    if (!google?.accounts?.oauth2) {
+      lastSilentFailureAt = Date.now();
+      return null;
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (val: { user: User; accessToken: string } | null) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        if (val) {
+          lastSilentFailureAt = 0;
+        } else {
+          lastSilentFailureAt = Date.now();
+        }
+        resolve(val);
+      };
+
+      const timer = window.setTimeout(() => finish(null), timeoutMs);
+
+      try {
+        const clientConfig: any = {
+          client_id: GOOGLE_CLIENT_ID,
+          scope: DRIVE_SCOPES,
+          callback: async (resp: any) => {
+            if (!resp || resp.error !== undefined || !resp.access_token) {
+              finish(null);
+              return;
+            }
+            const expiresIn = Number(resp.expires_in || 0);
+            persistDriveToken(resp.access_token, expiresIn || 3600);
+            try {
+              const user = await getUserInfo(resp.access_token);
+              persistDriveToken(resp.access_token, undefined, user);
+              finish({ user, accessToken: resp.access_token });
+            } catch {
+              finish({
+                user: { displayName: 'Utente Google', email: emailHint || null },
+                accessToken: resp.access_token,
+              });
+            }
+          },
+          error_callback: () => {
+            finish(null);
+          },
+        };
+        if (emailHint) {
+          clientConfig.hint = emailHint;
+        }
+
+        const silentClient = google.accounts.oauth2.initTokenClient(clientConfig);
+        silentClient.requestAccessToken({ prompt: 'none' });
+      } catch {
+        finish(null);
+      }
+    });
+  };
+
+  silentRefreshInFlight = runSilent().finally(() => {
+    silentRefreshInFlight = null;
+  });
+
+  return silentRefreshInFlight;
+};
+
+/**
+ * Returns an immediately valid Google Drive access token from the shared Chrome profile cache,
+ * or transparently attempts a single-flight silent refresh if missing/expired.
+ */
+export const ensureFreshDriveToken = async (
+  options?: { forceRefresh?: boolean; timeoutMs?: number }
+): Promise<{ user: User; accessToken: string } | null> => {
+  if (!options?.forceRefresh) {
+    const meta = getDriveTokenMeta();
+    if (meta) {
+      return {
+        user: { displayName: meta.displayName || 'Utente Google', email: meta.email },
+        accessToken: meta.token,
+      };
+    }
+  }
+  return trySilentDriveSignIn(options?.timeoutMs ?? 4500, {
+    forceAttempt: true,
+    forceRefresh: Boolean(options?.forceRefresh),
+  });
 };
 
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string } | null> => {
@@ -100,36 +601,50 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     throw new Error("Modalità offline: Google Drive richiede connessione internet.");
   }
-  
+
   await loadGsiScript();
   const google = (window as any).google;
   if (!google?.accounts?.oauth2) {
     throw new Error("Client Google OAuth non caricato.");
   }
 
+  let emailHint: string | undefined;
+  try {
+    emailHint = localStorage.getItem(DRIVE_LAST_EMAIL_KEY) || undefined;
+  } catch {}
+
   return new Promise((resolve, reject) => {
     try {
       const isMobileCache = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|CrOS/i.test(navigator.userAgent || '');
-      
+
       const config: any = {
         client_id: GOOGLE_CLIENT_ID,
-        scope: 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/userinfo.email',
+        scope: DRIVE_SCOPES,
         callback: async (resp: any) => {
           if (resp.error !== undefined) {
             reject(new Error("Autorizzazione negata o annullata: " + (resp.error_description || resp.error)));
             return;
           }
-          cachedAccessToken = resp.access_token;
-          sessionStorage.setItem('livia_drive_access_token', resp.access_token);
-          
+          const expiresIn = Number(resp.expires_in || 0);
+          lastSilentFailureAt = 0;
+          persistDriveToken(resp.access_token, expiresIn || 3600);
+
           try {
             const user = await getUserInfo(resp.access_token);
+            persistDriveToken(resp.access_token, undefined, user);
             resolve({ user, accessToken: resp.access_token });
-          } catch (e) {
-            resolve({ user: { displayName: 'Utente Google', email: null }, accessToken: resp.access_token });
+          } catch {
+            resolve({ user: { displayName: 'Utente Google', email: emailHint || null }, accessToken: resp.access_token });
           }
         },
+        error_callback: (err: any) => {
+          reject(new Error("Autorizzazione annullata o popup bloccato: " + (err?.type || 'errore')));
+        },
       };
+
+      if (emailHint) {
+        config.hint = emailHint;
+      }
 
       if (isMobileCache) {
         config.ux_mode = 'redirect';
@@ -145,14 +660,52 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
 };
 
 export const getAccessToken = (): string | null => {
-  return cachedAccessToken;
+  // Authoritative check against shared localStorage cache first (respects cross-window expiry & logout)
+  if (typeof window !== 'undefined') {
+    let storageAvailable = true;
+    try {
+      void localStorage.getItem(DRIVE_TOKEN_CACHE_KEY);
+    } catch {
+      storageAvailable = false;
+    }
+
+    if (storageAvailable) {
+      const shared = readValidCachedDriveToken();
+      if (shared?.token) {
+        cachedAccessToken = shared.token;
+        cachedTokenExpiresAt = shared.expiresAt;
+        try {
+          sessionStorage.setItem('livia_drive_access_token', shared.token);
+        } catch {}
+        return shared.token;
+      }
+      // Shared cache is empty or expired -> never resurrect an orphaned in-memory or sessionStorage token
+      cachedAccessToken = null;
+      cachedTokenExpiresAt = null;
+      try {
+        sessionStorage.removeItem('livia_drive_access_token');
+      } catch {}
+      return null;
+    }
+  }
+
+  // Fallback to in-memory token ONLY when localStorage is unavailable and timestamp is still valid
+  if (
+    cachedAccessToken &&
+    cachedTokenExpiresAt &&
+    Date.now() < cachedTokenExpiresAt - TOKEN_EXPIRY_SAFETY_MARGIN_MS
+  ) {
+    return cachedAccessToken;
+  }
+
+  cachedAccessToken = null;
+  cachedTokenExpiresAt = null;
+  return null;
 };
 
 export const logout = async () => {
-  cachedAccessToken = null;
-  if (typeof window !== 'undefined') {
-    sessionStorage.removeItem('livia_drive_access_token');
-  }
+  lastSilentFailureAt = 0;
+  invalidateStoredDriveToken(true, true);
 };
 
 // --- Google Drive API Operations ---
@@ -162,16 +715,220 @@ export interface DriveFile {
   name: string;
   mimeType: string;
   modifiedTime: string;
+  version?: string;
+  headRevisionId?: string;
   parents?: string[];
+  capabilities?: {
+    canEdit?: boolean;
+  };
+}
+
+export interface DriveRemoteMetadata {
+  id: string;
+  name: string;
+  mimeType: string;
+  modifiedTime: string | null;
+  version: string | null;
+  headRevisionId: string | null;
+  canEdit: boolean;
+  parents?: string[];
+  lastModifyingUser?: {
+    displayName?: string;
+    emailAddress?: string;
+  } | null;
+  shortcutDetails?: {
+    targetId?: string;
+    targetMimeType?: string;
+  } | null;
+}
+
+export interface DriveConflictInfo {
+  fileId: string;
+  filename: string;
+  mimeType: string;
+  parentFolderId: string | null;
+  baseModifiedTime: string | null;
+  baseVersion: string | null;
+  remoteModifiedTime: string | null;
+  remoteVersion: string | null;
+  remoteAuthorName: string | null;
+  remoteAuthorEmail: string | null;
+}
+
+export const DOCX_MIME_TYPE =
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+export function isDocxDriveFile(
+  mimeType?: string | null,
+  filename?: string | null
+): boolean {
+  if (mimeType === DOCX_MIME_TYPE) return true;
+  if (filename && filename.trim().toLowerCase().endsWith('.docx')) return true;
+  return false;
+}
+
+const UNSUPPORTED_GOOGLE_MIME_LABELS: Record<string, { it: string; en: string }> = {
+  'application/vnd.google-apps.folder': { it: 'una cartella Google Drive', en: 'a Google Drive folder' },
+  'application/vnd.google-apps.spreadsheet': { it: 'un foglio Google Fogli (Sheets)', en: 'a Google Sheets spreadsheet' },
+  'application/vnd.google-apps.presentation': { it: 'una presentazione Google Presentazioni (Slides)', en: 'a Google Slides presentation' },
+  'application/vnd.google-apps.form': { it: 'un modulo Google Moduli (Forms)', en: 'a Google Form' },
+  'application/vnd.google-apps.drawing': { it: 'un disegno Google Disegni', en: 'a Google Drawing' },
+  'application/vnd.google-apps.map': { it: 'una mappa Google My Maps', en: 'a Google My Map' },
+  'application/vnd.google-apps.site': { it: 'un sito Google Sites', en: 'a Google Site' },
+  'application/vnd.google-apps.jam': { it: 'una lavagna Google Jamboard', en: 'a Google Jamboard' },
+  'application/vnd.google-apps.script': { it: 'uno script Google Apps Script', en: 'a Google Apps Script project' },
+};
+
+export function isBlockedDriveFile(
+  mimeType?: string | null,
+  filename?: string | null
+): boolean {
+  if (isDocxDriveFile(mimeType, filename)) return true;
+  if (
+    mimeType &&
+    mimeType.startsWith('application/vnd.google-apps.') &&
+    mimeType !== 'application/vnd.google-apps.document'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function getBlockedDriveFileMessage(
+  mimeType?: string | null,
+  filename?: string | null,
+  lang: 'it' | 'en' = 'it'
+): string {
+  const displayName = filename || 'file';
+  if (isDocxDriveFile(mimeType, filename)) {
+    return lang === 'it'
+      ? `"${displayName}" è un file binario Microsoft Word (.docx) e non può essere aperto su Google Drive in LiViA (bloccato per evitare la corruzione o perdita di formattazione del documento).`
+      : `"${displayName}" is a binary Microsoft Word (.docx) file and cannot be opened on Google Drive in LiViA (blocked to prevent formatting loss or file corruption).`;
+  }
+  const resolvedMime = mimeType || '';
+  const label = UNSUPPORTED_GOOGLE_MIME_LABELS[resolvedMime] || {
+    it: `un file proprietario Google (${resolvedMime.replace('application/vnd.google-apps.', '')})`,
+    en: `a proprietary Google file (${resolvedMime.replace('application/vnd.google-apps.', '')})`,
+  };
+  return lang === 'it'
+    ? `"${displayName}" è ${label.it} e non può essere aperto come file di testo in LiViA.`
+    : `"${displayName}" is ${label.en} and cannot be opened as a text file in LiViA.`;
+}
+
+export function assertSupportedDriveFile(
+  mimeType?: string | null,
+  filename?: string | null,
+  lang: 'it' | 'en' = 'it'
+): void {
+  if (!isBlockedDriveFile(mimeType, filename)) return;
+  const err = new Error(getBlockedDriveFileMessage(mimeType, filename, lang));
+  (err as any).code = isDocxDriveFile(mimeType, filename)
+    ? 'UNSUPPORTED_DRIVE_DOCX'
+    : 'UNSUPPORTED_GOOGLE_MIME';
+  (err as any).mimeType = mimeType || '';
+  (err as any).fileName = filename || '';
+  throw err;
+}
+
+export function buildConflictCopyFilename(filename: string, lang: 'it' | 'en' = 'it'): string {
+  const suffix = lang === 'it' ? '_conflitto' : '_conflict';
+  const trimmed = (filename || 'document.txt').trim();
+  const lastDot = trimmed.lastIndexOf('.');
+  if (lastDot > 0) {
+    return `${trimmed.slice(0, lastDot)}${suffix}${trimmed.slice(lastDot)}`;
+  }
+  return `${trimmed}${suffix}`;
+}
+
+export async function fetchDriveFileMetadata(
+  accessToken: string,
+  fileId: string,
+  lang: 'it' | 'en' = 'it'
+): Promise<DriveRemoteMetadata> {
+  const fields =
+    'id,name,mimeType,modifiedTime,version,headRevisionId,parents,capabilities(canEdit),lastModifyingUser(displayName,emailAddress),shortcutDetails';
+  const metaRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent(fields)}&supportsAllDrives=true`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (metaRes.status === 401) {
+    invalidateStoredDriveToken(false);
+    const err = new Error(
+      lang === 'it'
+        ? "Sessione Google Drive scaduta. Effettua nuovamente l'accesso."
+        : 'Google Drive session expired. Please sign in again.'
+    );
+    (err as any).code = 'NO_DRIVE_AUTH';
+    throw err;
+  }
+
+  if (!metaRes.ok) {
+    const err = new Error(
+      lang === 'it'
+        ? `File Google Drive non trovato o permessi insufficienti (ID: ${fileId}).`
+        : `Google Drive file not found or insufficient permissions (ID: ${fileId}).`
+    );
+    (err as any).status = metaRes.status;
+    throw err;
+  }
+
+  const raw = await metaRes.json();
+  return {
+    id: raw.id || fileId,
+    name: raw.name || `drive_${fileId.slice(0, 8)}.txt`,
+    mimeType: raw.mimeType || 'text/plain',
+    modifiedTime: raw.modifiedTime || null,
+    version: raw.version !== undefined && raw.version !== null ? String(raw.version) : null,
+    headRevisionId: raw.headRevisionId || null,
+    canEdit: raw.capabilities?.canEdit !== false,
+    parents: Array.isArray(raw.parents) ? raw.parents : undefined,
+    lastModifyingUser: raw.lastModifyingUser || null,
+    shortcutDetails: raw.shortcutDetails || null,
+  };
+}
+
+export function hasDriveVersionConflict(
+  baseline: {
+    baseModifiedTime?: string | null;
+    baseVersion?: string | null;
+    headRevisionId?: string | null;
+  } | null | undefined,
+  remoteMeta: Pick<DriveRemoteMetadata, 'modifiedTime' | 'version' | 'headRevisionId'>
+): boolean {
+  if (!baseline) return false;
+  // Prefer headRevisionId when both sides have it (strictly content revisions, immune to metadata-only changes like starring)
+  if (baseline.headRevisionId && remoteMeta.headRevisionId) {
+    if (baseline.headRevisionId !== remoteMeta.headRevisionId) return true;
+  }
+  // Compare modifiedTime (works for both binary/text files and Google Docs)
+  if (baseline.baseModifiedTime && remoteMeta.modifiedTime) {
+    if (baseline.baseModifiedTime !== remoteMeta.modifiedTime) return true;
+    return false;
+  }
+  // Fallback to Drive version counter only when modifiedTime is absent
+  if (baseline.baseVersion && remoteMeta.version) {
+    return String(baseline.baseVersion) !== String(remoteMeta.version);
+  }
+  return false;
 }
 
 export async function listDriveFiles(accessToken: string, folderId: string = 'root'): Promise<DriveFile[]> {
   const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
-  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType,modifiedTime,parents)&orderBy=name`;
+  const fields = encodeURIComponent('files(id,name,mimeType,modifiedTime,version,headRevisionId,parents,capabilities(canEdit))');
+  const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&orderBy=name&supportsAllDrives=true&includeItemsFromAllDrives=true`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!res.ok) {
+    if (res.status === 401) {
+      invalidateStoredDriveToken(false, false);
+      const authErr = new Error('Sessione Google Drive scaduta.');
+      (authErr as any).code = 'NO_DRIVE_AUTH';
+      throw authErr;
+    }
     const errText = await res.text();
     console.error('Errore listDriveFiles:', errText);
     throw new Error('Errore nel recupero dei file da Google Drive™');
@@ -220,6 +977,12 @@ export async function createDriveFolder(
   });
 
   if (!res.ok) {
+    if (res.status === 401) {
+      invalidateStoredDriveToken(false, false);
+      const authErr = new Error('Sessione Google Drive scaduta.');
+      (authErr as any).code = 'NO_DRIVE_AUTH';
+      throw authErr;
+    }
     const errText = await res.text();
     console.error('Errore createDriveFolder:', errText);
     throw new Error('Errore nella creazione della cartella su Google Drive™');
@@ -332,13 +1095,32 @@ export function fixMojibake(str: string): string {
   }
 }
 
-export async function readFromDrive(accessToken: string, fileId: string, mimeType?: string, fileName?: string): Promise<string> {
+export async function readFromDrive(
+  accessToken: string,
+  fileId: string,
+  mimeType?: string,
+  fileName?: string,
+  lang: 'it' | 'en' = 'it'
+): Promise<string> {
+  // Block .docx and proprietary non-text Google formats across ALL Drive entry points
+  assertSupportedDriveFile(mimeType, fileName, lang);
+
   // If it's a Google Docs document, export as text/html and convert to clean Markdown
   if (mimeType === 'application/vnd.google-apps.document') {
-    const exportUrl = `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=text/html`;
+    const exportUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export?mimeType=text/html`;
     const exportRes = await fetch(exportUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
+    if (exportRes.status === 401) {
+      invalidateStoredDriveToken(false);
+      const err = new Error(
+        lang === 'it'
+          ? "Sessione Google Drive scaduta. Effettua nuovamente l'accesso."
+          : 'Google Drive session expired. Please sign in again.'
+      );
+      (err as any).code = 'NO_DRIVE_AUTH';
+      throw err;
+    }
     if (exportRes.ok) {
       const buffer = await exportRes.arrayBuffer();
       const html = new TextDecoder('utf-8').decode(buffer);
@@ -346,52 +1128,28 @@ export async function readFromDrive(accessToken: string, fileId: string, mimeTyp
     }
   }
 
-  // If it's a Microsoft Word DOCX document, read binary ArrayBuffer and convert via mammoth
-  if (
-    mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-    fileName?.toLowerCase().endsWith('.docx')
-  ) {
-    const docxUrl = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`;
-    const docxRes = await fetch(docxUrl, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (docxRes.ok) {
-      const arrayBuffer = await docxRes.arrayBuffer();
-      try {
-        const mammoth = (await import('mammoth')).default || await import('mammoth');
-        const result = await (mammoth as any).convertToHtml({ arrayBuffer });
-        const htmlText = result.value || '';
-        return fixMojibake(convertGoogleDocsHtmlToMarkdown(htmlText));
-      } catch (err) {
-        console.error('Errore conversione DOCX con mammoth da Google Drive:', err);
-      }
-    }
-  }
-
-  // If we know it's another Google Docs Editors file (e.g. sheet, slide), export as text/plain
-  if (mimeType && mimeType.startsWith('application/vnd.google-apps.')) {
-    const exportUrl = `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=text/plain`;
-    const exportRes = await fetch(exportUrl, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (exportRes.ok) {
-      const buffer = await exportRes.arrayBuffer();
-      return fixMojibake(new TextDecoder('utf-8').decode(buffer));
-    }
-  }
-
-  const url = `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`;
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 
   if (!res.ok) {
+    if (res.status === 401) {
+      invalidateStoredDriveToken(false);
+      const err = new Error(
+        lang === 'it'
+          ? "Sessione Google Drive scaduta. Effettua nuovamente l'accesso."
+          : 'Google Drive session expired. Please sign in again.'
+      );
+      (err as any).code = 'NO_DRIVE_AUTH';
+      throw err;
+    }
     const errText = await res.text();
     console.error('Errore readFromDrive:', errText);
 
-    // Fallback: If error indicates fileNotDownloadable (e.g. Google Docs native doc), export as HTML or text/plain
+    // Fallback: If error indicates fileNotDownloadable (e.g. Google Docs native doc when mimeType was omitted), export as HTML
     if (errText.includes('fileNotDownloadable') || errText.includes('Export with Docs Editors files')) {
-      const exportHtmlUrl = `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=text/html`;
+      const exportHtmlUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export?mimeType=text/html`;
       const exportHtmlRes = await fetch(exportHtmlUrl, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
@@ -400,18 +1158,13 @@ export async function readFromDrive(accessToken: string, fileId: string, mimeTyp
         const html = new TextDecoder('utf-8').decode(buffer);
         return fixMojibake(convertGoogleDocsHtmlToMarkdown(html));
       }
-
-      const exportUrl = `https://www.googleapis.com/drive/v3/files/${fileId}/export?mimeType=text/plain`;
-      const exportRes = await fetch(exportUrl, {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      if (exportRes.ok) {
-        const buffer = await exportRes.arrayBuffer();
-        return fixMojibake(new TextDecoder('utf-8').decode(buffer));
-      }
     }
 
-    throw new Error('Errore nel download del file da Google Drive™');
+    throw new Error(
+      lang === 'it'
+        ? 'Errore nel download del file da Google Drive™'
+        : 'Error downloading file from Google Drive™'
+    );
   }
 
   const buffer = await res.arrayBuffer();
@@ -426,6 +1179,11 @@ export interface ActiveDriveFileInfo {
   filename: string;
   mimeType: string;
   rawInput: string;
+  baseModifiedTime?: string | null;
+  baseVersion?: string | null;
+  headRevisionId?: string | null;
+  canEdit?: boolean;
+  parentFolderId?: string | null;
 }
 
 export interface RecentDriveEntry {
@@ -600,7 +1358,8 @@ export function detectFormatFromDriveMeta(filename: string, mimeType?: string): 
 
 export async function resolveAndReadDriveReference(
   rawInput: string,
-  accessToken?: string | null
+  accessToken?: string | null,
+  options?: { lang?: 'it' | 'en'; allowRawId?: boolean }
 ): Promise<{
   fileId: string;
   filename: string;
@@ -608,59 +1367,63 @@ export async function resolveAndReadDriveReference(
   format: FileFormat;
   mimeType: string;
   rawInput: string;
+  modifiedTime: string | null;
+  version: string | null;
+  headRevisionId: string | null;
+  canEdit: boolean;
+  parentFolderId: string | null;
 }> {
-  const fileId = extractDriveFileId(rawInput);
+  const lang = options?.lang || 'it';
+  const cleanedRaw = (rawInput || '').replace(/^["']|["']$/g, '').trim();
+  let fileId = extractDriveFileId(cleanedRaw);
+  if (!fileId && options?.allowRawId && /^[a-zA-Z0-9_-]{10,120}$/.test(cleanedRaw)) {
+    fileId = cleanedRaw;
+  }
   if (!fileId) {
-    throw new Error('URL o ID Google Drive non valido.');
+    throw new Error(
+      lang === 'it' ? 'URL o ID Google Drive non valido.' : 'Invalid Google Drive URL or ID.'
+    );
   }
 
   const token = accessToken || getAccessToken();
   if (!token) {
-    const err = new Error('Autenticazione Google Drive richiesta per aprire URL o ID Drive.');
+    const err = new Error(
+      lang === 'it'
+        ? 'Autenticazione Google Drive richiesta per aprire questo file.'
+        : 'Google Drive sign-in is required to open this file.'
+    );
     (err as any).code = 'NO_DRIVE_AUTH';
     throw err;
   }
 
-  const metaRes = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,modifiedTime,parents`,
-    {
-      headers: { Authorization: `Bearer ${token}` },
-    }
-  );
+  let meta = await fetchDriveFileMetadata(token, fileId, lang);
 
-  if (metaRes.status === 401) {
-    const err = new Error('Sessione Google Drive scaduta. Effettua nuovamente l\'accesso.');
-    (err as any).code = 'NO_DRIVE_AUTH';
-    throw err;
-  }
-
-  if (!metaRes.ok) {
-    throw new Error(`File Google Drive non trovato o permessi insufficienti (ID: ${fileId}).`);
-  }
-
-  const meta = await metaRes.json();
-  if (meta.mimeType === 'application/vnd.google-apps.folder') {
-    throw new Error(`L'ID specificato (${meta.name || fileId}) corrisponde a una cartella Google Drive, non a un file.`);
+  // Transparently follow a Google Drive shortcut to its target file (1 hop)
+  if (meta.mimeType === 'application/vnd.google-apps.shortcut' && meta.shortcutDetails?.targetId) {
+    fileId = meta.shortcutDetails.targetId;
+    meta = await fetchDriveFileMetadata(token, fileId, lang);
   }
 
   const resolvedMime: string = meta.mimeType || 'text/plain';
   let resolvedName: string = meta.name || `drive_${fileId.slice(0, 8)}.txt`;
-  if (
-    resolvedMime === 'application/vnd.google-apps.document' &&
-    !resolvedName.includes('.')
-  ) {
-    // Keep clean title for Google Docs
-    resolvedName = meta.name;
-  }
 
-  const content = await readFromDrive(token, fileId, resolvedMime, resolvedName);
+  // Block .docx and proprietary non-text Google formats (Sheets, Slides, Folders, Forms, Drawings, etc.)
+  assertSupportedDriveFile(resolvedMime, resolvedName, lang);
+
+  const content = await readFromDrive(token, fileId, resolvedMime, resolvedName, lang);
   const format = detectFormatFromDriveMeta(resolvedName, resolvedMime);
+  const parentFolderId = meta.parents && meta.parents.length > 0 ? meta.parents[0] : null;
 
   const info: ActiveDriveFileInfo = {
     fileId,
     filename: resolvedName,
     mimeType: resolvedMime,
     rawInput: rawInput.trim(),
+    baseModifiedTime: meta.modifiedTime,
+    baseVersion: meta.version,
+    headRevisionId: meta.headRevisionId,
+    canEdit: meta.canEdit,
+    parentFolderId,
   };
   registerActiveDriveFile(info);
   addRecentDriveRef(info);
@@ -672,7 +1435,28 @@ export async function resolveAndReadDriveReference(
     format,
     mimeType: resolvedMime,
     rawInput: rawInput.trim(),
+    modifiedTime: meta.modifiedTime,
+    version: meta.version,
+    headRevisionId: meta.headRevisionId,
+    canEdit: meta.canEdit,
+    parentFolderId,
   };
+}
+
+export interface SaveToDriveOptions {
+  force?: boolean;
+  lang?: 'it' | 'en';
+  skipConflictCheck?: boolean;
+}
+
+export interface SaveToDriveResult {
+  id: string;
+  name: string;
+  modifiedTime: string | null;
+  version: string | null;
+  headRevisionId: string | null;
+  canEdit: boolean;
+  parentFolderId: string | null;
 }
 
 export async function saveToDrive(
@@ -681,45 +1465,138 @@ export async function saveToDrive(
   content: string,
   fileId?: string | null,
   parentFolderId?: string | null,
-  targetMimeType?: string | null
-): Promise<{ id: string; name: string }> {
-  const existingDriveInfo = fileId ? getActiveDriveInfoById(fileId) : getActiveDriveInfoForFilename(filename);
+  targetMimeType?: string | null,
+  options?: SaveToDriveOptions
+): Promise<SaveToDriveResult> {
+  const lang = options?.lang || 'it';
+  const existingDriveInfo = fileId
+    ? getActiveDriveInfoById(fileId) || getActiveDriveInfoForFilename(filename)
+    : getActiveDriveInfoForFilename(filename);
+
   const isGoogleDoc =
     targetMimeType === 'application/vnd.google-apps.document' ||
     existingDriveInfo?.mimeType === 'application/vnd.google-apps.document';
+
+  // Never allow writing plain text or overwriting binary .docx files on Google Drive
+  if (!isGoogleDoc && isDocxDriveFile(targetMimeType, filename)) {
+    assertSupportedDriveFile(DOCX_MIME_TYPE, filename, lang);
+  }
 
   const mimeType = isGoogleDoc
     ? 'application/vnd.google-apps.document'
     : getMimeTypeForFilename(filename);
   const uploadContentType = isGoogleDoc ? 'text/html' : mimeType;
   const boundary = 'livia_drive_boundary_' + Date.now() + '_' + Math.random().toString(36).substring(2);
+  const responseFields = encodeURIComponent(
+    'id,name,mimeType,modifiedTime,version,headRevisionId,parents,capabilities(canEdit)'
+  );
 
-  // Build payload blob: HTML for native Google Docs, binary OpenXML for .docx, UTF-8 for text/code/Markdown
+  // Pre-save guard for existing Drive files: check write permissions & concurrent external modifications
+  if (fileId && !options?.skipConflictCheck) {
+    const remoteMeta = await fetchDriveFileMetadata(accessToken, fileId, lang);
+
+    // Block if the remote file is a .docx or unsupported proprietary Google format
+    assertSupportedDriveFile(remoteMeta.mimeType, remoteMeta.name || filename, lang);
+
+    // Block immediately if the signed-in Google account has read-only access
+    if (remoteMeta.canEdit === false) {
+      if (existingDriveInfo) {
+        registerActiveDriveFile({
+          ...existingDriveInfo,
+          canEdit: false,
+          baseModifiedTime: remoteMeta.modifiedTime ?? existingDriveInfo.baseModifiedTime,
+          baseVersion: remoteMeta.version ?? existingDriveInfo.baseVersion,
+          headRevisionId: remoteMeta.headRevisionId ?? existingDriveInfo.headRevisionId,
+          parentFolderId: remoteMeta.parents?.[0] ?? existingDriveInfo.parentFolderId ?? null,
+        });
+      }
+      const roErr = new Error(
+        lang === 'it'
+          ? `Sola lettura su Google Drive: l'account connesso non può modificare "${remoteMeta.name || filename}". Usa :w nuovo_nome.ext per salvare una copia.`
+          : `Read-only on Google Drive: the signed-in account cannot edit "${remoteMeta.name || filename}". Use :w new_name.ext to save a copy.`
+      );
+      (roErr as any).code = 'DRIVE_READ_ONLY';
+      throw roErr;
+    }
+
+    // Check for remote modifications made elsewhere (e.g. valed or another PC) unless forced (:w!)
+    if (!options?.force && hasDriveVersionConflict(existingDriveInfo, remoteMeta)) {
+      const conflictInfo: DriveConflictInfo = {
+        fileId,
+        filename: remoteMeta.name || filename,
+        mimeType: remoteMeta.mimeType || mimeType,
+        parentFolderId: remoteMeta.parents?.[0] || existingDriveInfo?.parentFolderId || parentFolderId || null,
+        baseModifiedTime: existingDriveInfo?.baseModifiedTime || null,
+        baseVersion: existingDriveInfo?.baseVersion || null,
+        remoteModifiedTime: remoteMeta.modifiedTime,
+        remoteVersion: remoteMeta.version,
+        remoteAuthorName: remoteMeta.lastModifyingUser?.displayName || null,
+        remoteAuthorEmail: remoteMeta.lastModifyingUser?.emailAddress || null,
+      };
+      const conflictErr = new Error(
+        lang === 'it'
+          ? `Conflitto Google Drive: "${conflictInfo.filename}" è stato modificato altrove dopo l'apertura. Ricarica, salva una copia o usa :w! per forzare.`
+          : `Google Drive conflict: "${conflictInfo.filename}" was modified elsewhere since you opened it. Reload, save a copy, or use :w! to force.`
+      );
+      (conflictErr as any).code = 'DRIVE_CONFLICT';
+      (conflictErr as any).conflict = conflictInfo;
+      throw conflictErr;
+    }
+  }
+
+  // Build payload blob: HTML for native Google Docs, UTF-8 for text/code/Markdown
   let contentBlob: Blob;
   if (isGoogleDoc) {
     const htmlPayload = convertMarkdownToGoogleDocsHtml(content);
     contentBlob = new Blob([new TextEncoder().encode(htmlPayload)], {
       type: 'text/html; charset=UTF-8',
     });
-  } else if (filename.toLowerCase().endsWith('.docx')) {
-    try {
-      const { createDocxBlob } = await import('./docxExport');
-      contentBlob = await createDocxBlob(content);
-    } catch (err) {
-      console.error('Errore creazione binary DOCX per Drive, fallback utf-8 text:', err);
-      contentBlob = new Blob([new TextEncoder().encode(content)], {
-        type: `${mimeType}; charset=UTF-8`,
-      });
-    }
   } else {
-    // Pure UTF-8 byte stream for Markdown and code files
     contentBlob = new Blob([new TextEncoder().encode(content)], {
       type: `${mimeType}; charset=UTF-8`,
     });
   }
 
+  const recordSavedMeta = (
+    data: any,
+    fallbackId: string,
+    fallbackName: string,
+    fallbackParent: string | null
+  ): SaveToDriveResult => {
+    const finalId = data?.id || fallbackId;
+    const finalName = data?.name || fallbackName;
+    const finalModifiedTime = data?.modifiedTime || null;
+    const finalVersion = data?.version !== undefined && data?.version !== null ? String(data.version) : null;
+    const finalHeadRev = data?.headRevisionId || null;
+    const finalCanEdit = data?.capabilities?.canEdit !== false;
+    const finalParent = (Array.isArray(data?.parents) && data.parents[0]) || fallbackParent;
+
+    const info: ActiveDriveFileInfo = {
+      fileId: finalId,
+      filename: finalName,
+      mimeType: data?.mimeType || mimeType,
+      rawInput: existingDriveInfo?.rawInput || `gdrive:${finalId}`,
+      baseModifiedTime: finalModifiedTime,
+      baseVersion: finalVersion,
+      headRevisionId: finalHeadRev,
+      canEdit: finalCanEdit,
+      parentFolderId: finalParent,
+    };
+    registerActiveDriveFile(info);
+    addRecentDriveRef(info);
+    return {
+      id: finalId,
+      name: finalName,
+      modifiedTime: finalModifiedTime,
+      version: finalVersion,
+      headRevisionId: finalHeadRev,
+      canEdit: finalCanEdit,
+      parentFolderId: finalParent,
+    };
+  };
+
   if (fileId) {
-    // 1. Update file with multipart PATCH so both the content AND the MIME type are applied atomically
+    // 1. Update file with multipart PATCH so both content AND metadata are applied atomically
     const metadata = {
       name: filename,
       mimeType: mimeType,
@@ -735,8 +1612,8 @@ export async function saveToDrive(
       `\r\n--${boundary}--`,
     ], { type: `multipart/related; boundary=${boundary}` });
 
-    const patchUrl = `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=multipart`;
-    let res = await fetch(patchUrl, {
+    const patchUrl = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=multipart&supportsAllDrives=true&fields=${responseFields}`;
+    const res = await fetch(patchUrl, {
       method: 'PATCH',
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -745,10 +1622,31 @@ export async function saveToDrive(
       body: multipartBlob,
     });
 
+    if (res.status === 401) {
+      invalidateStoredDriveToken(false);
+      const err = new Error(
+        lang === 'it'
+          ? "Sessione Google Drive scaduta. Effettua nuovamente l'accesso."
+          : 'Google Drive session expired. Please sign in again.'
+      );
+      (err as any).code = 'NO_DRIVE_AUTH';
+      throw err;
+    }
+
+    if (res.status === 403) {
+      const err = new Error(
+        lang === 'it'
+          ? `Permessi insufficienti per modificare "${filename}" su Google Drive.`
+          : `Insufficient permissions to edit "${filename}" on Google Drive.`
+      );
+      (err as any).code = 'DRIVE_READ_ONLY';
+      throw err;
+    }
+
     // Fallback: If uploadType=multipart on PATCH is not accepted by Drive in any context, fallback cleanly
     if (!res.ok) {
       console.warn('Multipart PATCH non riuscito, fallback su media upload diretto:', res.status);
-      const urlContent = `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`;
+      const urlContent = `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media&supportsAllDrives=true&fields=${responseFields}`;
       const resContent = await fetch(urlContent, {
         method: 'PATCH',
         headers: {
@@ -760,11 +1658,36 @@ export async function saveToDrive(
       if (!resContent.ok) {
         const errText = await resContent.text();
         console.error('Errore saveToDrive content update fallback:', errText);
-        throw new Error('Errore nel salvataggio del contenuto su Google Drive™');
+        if (resContent.status === 401) {
+          invalidateStoredDriveToken(false);
+          const err = new Error(
+            lang === 'it'
+              ? "Sessione Google Drive scaduta. Effettua nuovamente l'accesso."
+              : 'Google Drive session expired. Please sign in again.'
+          );
+          (err as any).code = 'NO_DRIVE_AUTH';
+          throw err;
+        }
+        if (resContent.status === 403) {
+          const err = new Error(
+            lang === 'it'
+              ? `Permessi insufficienti per modificare "${filename}" su Google Drive.`
+              : `Insufficient permissions to edit "${filename}" on Google Drive.`
+          );
+          (err as any).code = 'DRIVE_READ_ONLY';
+          throw err;
+        }
+        throw new Error(
+          lang === 'it'
+            ? 'Errore nel salvataggio del contenuto su Google Drive™'
+            : 'Error saving content to Google Drive™'
+        );
       }
 
+      const contentData = await resContent.json().catch(() => null);
+
       // Update metadata (name and mimeType)
-      const urlMeta = `https://www.googleapis.com/drive/v3/files/${fileId}`;
+      const urlMeta = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true&fields=${responseFields}`;
       const resMeta = await fetch(urlMeta, {
         method: 'PATCH',
         headers: {
@@ -773,36 +1696,25 @@ export async function saveToDrive(
         },
         body: JSON.stringify(metadata),
       });
-      if (!resMeta.ok) {
-        const errText = await resMeta.text();
-        console.error('Errore saveToDrive metadata update fallback:', errText);
-      }
+      const metaData = resMeta.ok ? await resMeta.json().catch(() => null) : null;
 
-      const info: ActiveDriveFileInfo = {
+      return recordSavedMeta(
+        metaData || contentData,
         fileId,
         filename,
-        mimeType,
-        rawInput: existingDriveInfo?.rawInput || `gdrive:${fileId}`,
-      };
-      registerActiveDriveFile(info);
-      addRecentDriveRef(info);
-      return { id: fileId, name: filename };
+        existingDriveInfo?.parentFolderId || parentFolderId || null
+      );
     }
 
     const data = await res.json();
-    const finalId = data.id || fileId;
-    const finalName = data.name || filename;
-    const info: ActiveDriveFileInfo = {
-      fileId: finalId,
-      filename: finalName,
-      mimeType,
-      rawInput: existingDriveInfo?.rawInput || `gdrive:${finalId}`,
-    };
-    registerActiveDriveFile(info);
-    addRecentDriveRef(info);
-    return { id: finalId, name: finalName };
+    return recordSavedMeta(
+      data,
+      fileId,
+      filename,
+      existingDriveInfo?.parentFolderId || parentFolderId || null
+    );
   } else {
-    // Create new file with metadata and binary content in a single multipart request
+    // Create new file with metadata and content in a single multipart request
     const metadata: any = {
       name: filename,
       mimeType: mimeType,
@@ -821,31 +1733,41 @@ export async function saveToDrive(
       `\r\n--${boundary}--`,
     ], { type: `multipart/related; boundary=${boundary}` });
 
-    const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': `multipart/related; boundary=${boundary}`,
-      },
-      body: multipartBlob,
-    });
+    const res = await fetch(
+      `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=${responseFields}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': `multipart/related; boundary=${boundary}`,
+        },
+        body: multipartBlob,
+      }
+    );
+
+    if (res.status === 401) {
+      invalidateStoredDriveToken(false);
+      const err = new Error(
+        lang === 'it'
+          ? "Sessione Google Drive scaduta. Effettua nuovamente l'accesso."
+          : 'Google Drive session expired. Please sign in again.'
+      );
+      (err as any).code = 'NO_DRIVE_AUTH';
+      throw err;
+    }
 
     if (!res.ok) {
       const errText = await res.text();
       console.error('Errore saveToDrive create:', errText);
-      throw new Error('Errore nella creazione del file su Google Drive™');
+      throw new Error(
+        lang === 'it'
+          ? 'Errore nella creazione del file su Google Drive™'
+          : 'Error creating file on Google Drive™'
+      );
     }
 
     const data = await res.json();
-    const info: ActiveDriveFileInfo = {
-      fileId: data.id,
-      filename: data.name || filename,
-      mimeType,
-      rawInput: `gdrive:${data.id}`,
-    };
-    registerActiveDriveFile(info);
-    addRecentDriveRef(info);
-    return { id: data.id, name: data.name };
+    return recordSavedMeta(data, data.id, filename, parentFolderId || null);
   }
 }
 
